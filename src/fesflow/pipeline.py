@@ -1,0 +1,60 @@
+"""Pipeline orchestration (mdflow-style): an ordered list of idempotent stages, restart-safe, with
+--from/--to selection and a status view. Each stage is skipped if its sentinel output already exists.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Dict, List, Optional
+
+STAGES: List[str] = ["minimize", "equilibrate", "release", "swarm"]
+
+
+def _expected(workdir: Path, stage: str) -> List[Path]:
+    from .stages.minimize import min_output
+    from .stages.equilibrate import eq_output
+    from .stages.release import release_output
+    from .stages.swarm import swarm_output
+    wd = Path(workdir)
+    return {
+        "minimize": [min_output(wd, "R"), min_output(wd, "P")],
+        "equilibrate": [eq_output(wd, "R"), eq_output(wd, "P")],
+        "release": [release_output(wd, "R"), release_output(wd, "P")],
+        "swarm": [swarm_output(wd)],
+    }[stage]
+
+
+def _done(workdir: Path, stage: str) -> bool:
+    return all(p.exists() for p in _expected(workdir, stage))
+
+
+def status(workdir: Path) -> Dict[str, bool]:
+    return {s: _done(workdir, s) for s in STAGES}
+
+
+def run_pipeline(cfg: dict, workdir: Path, from_stage: Optional[str] = None,
+                 to_stage: Optional[str] = None, force: bool = False, do_fes: bool = True,
+                 logger=print) -> Dict[str, bool]:
+    wd = Path(workdir)
+    wd.mkdir(parents=True, exist_ok=True)
+    start = STAGES.index(from_stage) if from_stage else 0
+    end = STAGES.index(to_stage) if to_stage else len(STAGES) - 1
+    from .stages import minimize, equilibrate, release, swarm
+
+    for i in range(start, end + 1):
+        stage = STAGES[i]
+        if not force and _done(wd, stage):
+            logger(f"[skip] {stage} (outputs exist)")
+            continue
+        logger(f"=== {stage} ===")
+        if stage == "minimize":
+            for ep in ("R", "P"):
+                minimize.run_minimize(cfg, ep, wd, logger)
+        elif stage == "equilibrate":
+            for ep in ("R", "P"):
+                equilibrate.run_equilibrate(cfg, ep, wd, logger)
+        elif stage == "release":
+            for ep in ("R", "P"):
+                release.run_release(cfg, ep, wd, logger)
+        elif stage == "swarm":
+            swarm.run_swarm(cfg, wd, do_fes=do_fes, logger=logger)
+    return status(wd)

@@ -1,0 +1,4 @@
+# fesflow has no separate environment: it runs inside the swarmfes conda env (which carries OpenMM +
+# the ML backend). Create the swarmfes env from the swarmfes repo (environment.yml for MACE, or
+# environment-uma.yml for UMA), activate it, then `pip install -e .` (or pip install from GitHub).
+# fesflow's own pure deps (click, pyyaml, jinja2, numpy) are pulled by pip install.
