@@ -71,3 +71,37 @@ def run_pipeline(cfg: dict, workdir: Path, from_stage: Optional[str] = None,
         elif stage == "swarm":
             swarm.run_swarm(cfg, wd, do_fes=do_fes, logger=logger)
     return status(wd)
+
+
+# --- shared MM-prep + the umbrella method (an alternative final FE step to the string method) ---------
+MM_PREP: List[str] = ["minimize", "equilibrate", "release"]
+
+
+def ensure_mm_prep(cfg: dict, workdir: Path, force: bool = False, logger=print) -> None:
+    """Run minimize -> equilibrate -> release for both endpoints (idempotent unless ``force``)."""
+    from .stages import minimize, equilibrate, release
+    wd = Path(workdir)
+    runners = {"minimize": minimize.run_minimize, "equilibrate": equilibrate.run_equilibrate,
+               "release": release.run_release}
+    for stage in MM_PREP:
+        if not force and _done(wd, stage):
+            logger(f"[skip] {stage} (outputs exist)")
+            continue
+        logger(f"=== {stage} ===")
+        for ep in ("R", "P"):
+            runners[stage](cfg, ep, wd, logger)
+
+
+def run_umbrella_pipeline(cfg: dict, workdir: Path, force: bool = False, do_fes: bool = True,
+                          logger=print) -> Dict[str, bool]:
+    """`fesflow umbrella`: MM-prep (shared) then PMF along the user's fixed reaction coordinate."""
+    from .stages import umbrella
+    wd = Path(workdir)
+    wd.mkdir(parents=True, exist_ok=True)
+    ensure_mm_prep(cfg, wd, force, logger)
+    if not force and umbrella.umbrella_output(wd).exists():
+        logger("[skip] umbrella (outputs exist)")
+    else:
+        logger("=== umbrella ===")
+        umbrella.run_umbrella_method(cfg, wd, do_fes=do_fes, logger=logger)
+    return {"umbrella": umbrella.umbrella_output(wd).exists()}

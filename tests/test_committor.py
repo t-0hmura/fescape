@@ -1,0 +1,56 @@
+"""Committor basin logic (pure) + shooting on the MockEngine (needs swarmfes)."""
+import numpy as np
+import pytest
+
+from fesflow.committor import in_basin
+
+
+def test_in_basin_single_condition():
+    names = ["phi", "psi"]
+    assert in_basin(np.array([-1.5, 0.0]), {"cv": "phi", "op": "<", "val": -1.0}, names)
+    assert not in_basin(np.array([0.0, 0.0]), {"cv": "phi", "op": "<", "val": -1.0}, names)
+
+
+def test_in_basin_and_of_conditions():
+    names = ["phi", "psi"]
+    b = [{"cv": "phi", "op": ">", "val": 0.5}, {"cv": "psi", "op": "<", "val": 0.0}]
+    assert in_basin(np.array([1.0, -1.0]), b, names)
+    assert not in_basin(np.array([1.0, 1.0]), b, names)        # psi fails
+
+
+def test_in_basin_by_index():
+    assert in_basin(np.array([2.0]), {"cv": 0, "op": ">", "val": 1.0}, ["x"])
+
+
+def test_in_basin_bad_op_raises():
+    with pytest.raises(ValueError):
+        in_basin(np.array([0.0]), {"cv": 0, "op": "~", "val": 0.0}, ["x"])
+
+
+def test_shoot_commits_to_starting_basin():
+    pytest.importorskip("swarmfes")
+    from swarmfes.cv import CollectiveVariable, CVSet
+    from swarmfes.engines.mock import MockEngine, double_well
+    from fesflow.committor import shoot_committor
+    cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
+    eng = MockEngine(cvset, potential=double_well(5.0), z0=np.array([1.0]), dt=5e-3)
+    bR = {"cv": "x", "op": "<", "val": -0.8}
+    bP = {"cv": "x", "op": ">", "val": 0.8}
+    res = shoot_committor(eng, cvset, np.array([1.0]), bR, bP, n_shots=8, max_steps=50,
+                          check_every=5, logger=lambda *_: None)
+    assert res["pB"] > 0.8 and res["n_P"] >= 6                 # starts in P well -> commits to P
+
+
+def test_committor_balanced_at_symmetric_barrier():
+    pytest.importorskip("swarmfes")
+    from swarmfes.cv import CollectiveVariable, CVSet
+    from swarmfes.engines.mock import MockEngine, double_well
+    from fesflow.committor import shoot_committor
+    cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
+    eng = MockEngine(cvset, potential=double_well(4.0), z0=np.array([0.0]), dt=5e-3)
+    bR = {"cv": "x", "op": "<", "val": -0.8}
+    bP = {"cv": "x", "op": ">", "val": 0.8}
+    res = shoot_committor(eng, cvset, np.array([0.0]), bR, bP, n_shots=40, max_steps=600,
+                          check_every=10, logger=lambda *_: None)
+    assert res["n_uncommitted"] == 0                          # all commit within max_steps
+    assert 0.25 < res["pB"] < 0.75                            # symmetric barrier -> pB ~ 0.5

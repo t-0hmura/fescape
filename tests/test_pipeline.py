@@ -33,10 +33,15 @@ def stubbed(monkeypatch, tmp_path):
     def fake_swarm(cfg, wd, do_fes=True, logger=print):
         calls.append(("swarm", do_fes)); touch(swarm_output(wd))
 
+    def fake_umbrella(cfg, wd, do_fes=True, logger=print):
+        from fesflow.stages.umbrella import umbrella_output
+        calls.append(("umbrella", do_fes)); touch(umbrella_output(wd))
+
     monkeypatch.setattr("fesflow.stages.minimize.run_minimize", fake_min)
     monkeypatch.setattr("fesflow.stages.equilibrate.run_equilibrate", fake_eq)
     monkeypatch.setattr("fesflow.stages.release.run_release", fake_rel)
     monkeypatch.setattr("fesflow.stages.swarm.run_swarm", fake_swarm)
+    monkeypatch.setattr("fesflow.stages.umbrella.run_umbrella_method", fake_umbrella)
     return calls, tmp_path
 
 
@@ -120,3 +125,25 @@ def test_no_fes_flag_propagates(stubbed):
     calls, wd = stubbed
     run_pipeline({}, wd, do_fes=False, logger=lambda *a: None)
     assert ("swarm", False) in calls
+
+
+def test_umbrella_pipeline_runs_mm_prep_then_umbrella(stubbed):
+    from fesflow.pipeline import run_umbrella_pipeline
+    from fesflow.stages.umbrella import umbrella_output
+    calls, wd = stubbed
+    st = run_umbrella_pipeline({}, wd, do_fes=True, logger=lambda *a: None)
+    assert _stage_names(calls) == ["minimize", "equilibrate", "release", "umbrella"]
+    assert st["umbrella"] and umbrella_output(wd).exists()
+    # MM-prep is shared/idempotent: a second umbrella run skips prep, reruns only on force
+    calls.clear()
+    run_umbrella_pipeline({}, wd, do_fes=True, logger=lambda *a: None)
+    assert calls == []
+
+
+def test_umbrella_pipeline_force_reruns(stubbed):
+    from fesflow.pipeline import run_umbrella_pipeline
+    calls, wd = stubbed
+    run_umbrella_pipeline({}, wd, logger=lambda *a: None)
+    calls.clear()
+    run_umbrella_pipeline({}, wd, force=True, logger=lambda *a: None)
+    assert _stage_names(calls) == ["minimize", "equilibrate", "release", "umbrella"]

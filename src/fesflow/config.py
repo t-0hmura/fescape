@@ -6,7 +6,7 @@ from typing import Any, Dict
 
 import yaml
 
-from .defaults import (MD_KW, ENGINE_KW, SMWST_KW, SWARM_KW, FES_KW, HPC_KW, deep_merge)
+from .defaults import (MD_KW, ENGINE_KW, SMWST_KW, SWARM_KW, FES_KW, COMMITTOR_KW, HPC_KW, deep_merge)
 
 
 def load_config(path: str) -> Dict[str, Any]:
@@ -22,9 +22,14 @@ def load_config(path: str) -> Dict[str, Any]:
     cfg["smwst"] = deep_merge(SMWST_KW, cfg.get("smwst"))
     cfg["swarm"] = deep_merge(SWARM_KW, cfg.get("swarm"))
     cfg["fes"] = deep_merge(FES_KW, cfg.get("fes"))
+    cfg["committor"] = deep_merge(COMMITTOR_KW, cfg.get("committor"))
     cfg["hpc"] = deep_merge(HPC_KW, cfg.get("hpc"))
     # resolve relative input paths against the config dir
     for key in ("topology", "reactant", "product"):
         if not os.path.isabs(cfg[key]):
             cfg[key] = os.path.join(cfg["_root"], cfg[key])
+    # `string`-only: optional initial-path intermediate structures (resolved like the endpoints)
+    if cfg.get("intermediates"):
+        cfg["intermediates"] = [p if os.path.isabs(p) else os.path.join(cfg["_root"], p)
+                                for p in cfg["intermediates"]]
     return cfg

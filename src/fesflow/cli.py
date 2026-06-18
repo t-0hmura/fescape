@@ -24,10 +24,25 @@ md:                            # MM endpoint prep (OpenMM, full PME box, nothing
   equilibrate: {nvt_ps: 50, restraint_weights: [10,10,5,2,1,0.5,0.2,0.1], per_stage_ps: 25}
   release:     {ps: 200}
 
-engine: {mlip: mace, ml_model: mace-off23-small, precision: fp64, platform: auto, temperature_K: 300}
-smwst:  {n_images: 16, n_iterations: 60}
+engine: {mlip: mace, ml_model: mace-off23-small, precision: fp64, platform: auto, timestep_fs: 1.0, temperature_K: 300}
+smwst:  {n_images: 16, n_iterations: 60}            # `string` method only
 swarm:  {n_swarm: 20, swarm_steps: 20, equil_steps: 2000}
-fes:    {window_force: 60, window_steps: 200000, n_bins_s: 50}
+fes:    {window_force: 60, window_steps: 200000, n_bins_s: 50, record_stride: 10}  # record energy+structure every N steps
+
+# `string` (optional): seed the initial path with intermediate structures (same topology), R -> I... -> P
+# intermediates: [int1.rst7]
+
+# `umbrella` (fixed reaction coordinate, CV space). single segment = concerted, several = multi-step:
+# reaction_path:
+#   segments:
+#     - {from_cv: [1.43, 3.30], to_cv: [2.80, 1.54], n_windows: 16}
+
+# `ts` (committor): shoot unbiased trajectories from the TS, classify into the R / P basins (pB ~ 0.5 = TS)
+# committor:
+#   basin_R: {cv: cv0, op: '<', val: 1.8}
+#   basin_P: {cv: cv0, op: '>', val: 2.5}
+#   n_shots: 100
+#   max_steps: 5000
 """
 
 
@@ -69,6 +84,50 @@ def _drive(config: str, workdir, frm, to, force, do_fes):
 def run(config, workdir, frm, to, force, do_fes) -> None:
     """Run the pipeline (idempotent; resumable with --from/--to)."""
     _drive(config, workdir, frm, to, force, do_fes)
+
+
+@main.command()
+@click.option("-c", "--config", "config", required=True)
+@click.option("-w", "--workdir", default=None)
+@click.option("--from", "frm", default=None, help="start stage (minimize/equilibrate/release/swarm)")
+@click.option("--to", "to", default=None, help="end stage")
+@click.option("--force", is_flag=True, help="rerun stages even if outputs exist")
+@click.option("--fes/--no-fes", "do_fes", default=True, help="run umbrella+MBAR FES after SMwST")
+def string(config, workdir, frm, to, force, do_fes) -> None:
+    """String-method (SMwST) reaction FES: MM prep -> optimize the path -> umbrella/MBAR -> TS."""
+    _drive(config, workdir, frm, to, force, do_fes)
+
+
+@main.command()
+@click.option("-c", "--config", "config", required=True)
+@click.option("-w", "--workdir", default=None)
+@click.option("--force", is_flag=True, help="rerun even if outputs exist")
+@click.option("--fes/--no-fes", "do_fes", default=True, help="run umbrella+MBAR FES")
+def umbrella(config, workdir, force, do_fes) -> None:
+    """Umbrella sampling along your fixed reaction coordinate: MM prep -> umbrella/MBAR -> TS.
+
+    Define the path in `reaction_path` (CV-space segments; single = concerted, multiple = multi-step)."""
+    from .config import load_config
+    from .pipeline import run_umbrella_pipeline
+    cfg = load_config(config)
+    wd = workdir or cfg["_root"]
+    st = run_umbrella_pipeline(cfg, wd, force=force, do_fes=do_fes, logger=click.echo)
+    click.echo(f"[fesflow] umbrella status: {st}")
+
+
+@main.command()
+@click.option("-c", "--config", "config", required=True)
+@click.option("-w", "--workdir", default=None)
+def ts(config, workdir) -> None:
+    """Committor (pB) validation of the TS from a prior `string`/`umbrella` run.
+
+    Needs `committor.basin_R` and `committor.basin_P` (CV-space predicates) in the config."""
+    from .config import load_config
+    from .stages.ts import run_committor_stage
+    cfg = load_config(config)
+    wd = workdir or cfg["_root"]
+    out = run_committor_stage(cfg, wd, logger=click.echo)
+    click.echo(f"[fesflow] committor -> {out}")
 
 
 @main.command()

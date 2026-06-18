@@ -1,0 +1,71 @@
+"""Extract the transition-state structure(s) from a recorded production run at the PMF barrier.
+
+Given the recorded trajectory (energy/CV in the .npz, coordinates in the .nc) and the MBAR PMF, project
+every recorded frame onto the path coordinate s, find the PMF maximum (per segment for a multi-step
+reaction), and write the recorded frame closest to that barrier as an MD-ready ``ts.rst7`` (or
+``ts_1.rst7``, ``ts_2.rst7`` … for multi-step). These structures seed the committor analysis.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import List, Optional
+
+import numpy as np
+
+
+def frame_s(rec_summary: dict, fes_result: dict, string, cvset) -> np.ndarray:
+    """Path coordinate s in [0,1] for every recorded frame (uses the PMF's path-CV lambda)."""
+    from swarmfes.fes import path_cv, auto_lambda
+    cv = np.load(rec_summary["npz"])["cv"]                      # (n_frames, nCV)
+    lam = fes_result.get("lambda") or auto_lambda(string)
+    s_frames, _ = path_cv(cv, string.images, lam, cvset)
+    return np.asarray(s_frames, float)
+
+
+def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str, outdir,
+               segment_bounds: Optional[List[int]] = None, logger=print) -> List[dict]:
+    """Write the TS structure(s) at the PMF barrier(s). Returns one dict per TS."""
+    import parmed
+    from parmed.amber import NetCDFTraj
+
+    if not rec_summary or not rec_summary.get("nc"):
+        logger("[ts] no recorded trajectory (record_stride=0?); cannot extract a TS structure")
+        return []
+
+    s_frames = frame_s(rec_summary, fes_result, string, cvset)
+    F = np.asarray(fes_result["F_s"], float)
+    s_grid = np.asarray(fes_result["s"], float)
+    M = len(string.images)
+    bounds = list(segment_bounds) if segment_bounds else [M]
+    seg_starts = [0] + bounds[:-1]
+
+    traj = NetCDFTraj.open_old(rec_summary["nc"])
+    coords = np.asarray(traj.coordinates)                      # (n_frames, n_atoms, 3)
+    boxes = np.asarray(traj.box) if traj.box is not None else None
+    traj.close()
+
+    out = Path(outdir)
+    results: List[dict] = []
+    multi = len(bounds) > 1
+    for si, (i0, i1) in enumerate(zip(seg_starts, bounds)):
+        s_lo = i0 / (M - 1) if M > 1 else 0.0
+        s_hi = (i1 - 1) / (M - 1) if M > 1 else 1.0
+        in_seg = (s_grid >= s_lo - 1e-9) & (s_grid <= s_hi + 1e-9)
+        Fseg = np.where(in_seg, F, np.nan)
+        if np.all(np.isnan(Fseg)):
+            continue
+        star = float(s_grid[np.nanargmax(Fseg)])
+        idx = int(np.argmin(np.abs(s_frames - star)))
+        st = parmed.load_file(topology)
+        st.coordinates = coords[idx]
+        if boxes is not None:
+            st.box = boxes[idx]
+        name = f"ts_{si + 1}.rst7" if multi else "ts.rst7"
+        path = out / name
+        st.save(str(path), overwrite=True)
+        barrier = float(np.nanmax(Fseg) - np.nanmin(F))
+        results.append({"ts": str(path), "frame": idx, "s_frame": float(s_frames[idx]),
+                        "barrier_s": star, "barrier_kcal": barrier, "segment": si + 1})
+        logger(f"[ts] segment {si + 1}: barrier at s={star:.3f} ({barrier:.2f} kcal/mol) -> "
+               f"frame {idx} (s={s_frames[idx]:.3f}) -> {path}")
+    return results

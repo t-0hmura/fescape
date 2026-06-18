@@ -27,11 +27,17 @@ MD_KW: Dict[str, Any] = {
 }
 
 # Passed verbatim to swarmfes (see swarmfes.defaults). fesflow only sets sensible pipeline defaults.
-ENGINE_KW: Dict[str, Any] = {"mlip": "mace", "precision": "fp64", "platform": "auto", "temperature_K": 300.0}
+ENGINE_KW: Dict[str, Any] = {"mlip": "mace", "precision": "fp64", "platform": "auto",
+                             "timestep_fs": 1.0, "temperature_K": 300.0}
 SMWST_KW: Dict[str, Any] = {"n_images": 16, "n_iterations": 60}
 SWARM_KW: Dict[str, Any] = {"n_swarm": 20, "swarm_steps": 20, "equil_steps": 2000}
+# record_stride: energy + structure are recorded every N production steps (string & umbrella), feeding
+# TS extraction and the committor shooting ensemble.
 FES_KW: Dict[str, Any] = {"window_force": 60.0, "window_steps": 200000, "window_equil_steps": 20000,
-                          "n_bins_s": 50}
+                          "n_bins_s": 50, "record_stride": 10}
+# committor (the `ts` command): shoot unbiased trajectories from the TS, classify into the R / P basins.
+COMMITTOR_KW: Dict[str, Any] = {"n_shots": 100, "max_steps": 5000, "check_every": 50, "n_shot_points": 1,
+                                "basin_R": None, "basin_P": None}
 HPC_KW: Dict[str, Any] = {"site": "local", "jobname": "fesflow"}
 
 

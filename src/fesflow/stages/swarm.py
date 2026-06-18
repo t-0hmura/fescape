@@ -1,4 +1,8 @@
-"""Stage 4 — ML/MM swarm-string FES via the swarmfes library, seeded from the released endpoints."""
+"""Stage — `fesflow string`: ML/MM swarm-string (SMwST) FES, seeded from the released endpoints.
+
+SMwST optimizes the window path; the shared free-energy back end then records frames, runs MBAR, and
+extracts the TS structure(s). (Kept as ``run_swarm`` / ``swarm_output`` for the pipeline registry.)
+"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from .release import release_output
+from ..fe_core import run_production_fes
 
 
 def swarm_output(workdir: Path) -> Path:
@@ -17,7 +22,7 @@ def run_swarm(cfg: dict, workdir: Path, do_fes: bool = True, logger=print) -> Pa
     from swarmfes.string import String
     from swarmfes.smwst import SMwSTRunner
     from swarmfes.engines.openmm_nnpmm import OpenMMEngine
-    from swarmfes import fes as fesmod, analysis
+    from swarmfes import analysis
 
     rel_r = str(release_output(workdir, "R"))
     rel_p = str(release_output(workdir, "P"))
@@ -31,10 +36,20 @@ def run_swarm(cfg: dict, workdir: Path, do_fes: bool = True, logger=print) -> Pa
     react = read_positions_ang(rel_r, cfg["topology"])
     prod = read_positions_ang(rel_p, cfg["topology"])
     z0, z1 = cvset.value(react), cvset.value(prod)
-    logger(f"[swarm] {len(cvset)} CVs, ML region {len(ml_atoms)} atoms; "
+    logger(f"[string] {len(cvset)} CVs, ML region {len(ml_atoms)} atoms; "
            f"endpoint CVs R={np.round(z0,3)} P={np.round(z1,3)}")
 
-    string = String.linear(z0, z1, cfg["smwst"]["n_images"], periods=cvset.periods)
+    n_images = cfg["smwst"]["n_images"]
+    intermediates = cfg.get("intermediates")
+    if intermediates:
+        # initial path through R -> intermediates -> P (better SMwST start for multi-step reactions)
+        from ..rxnpath import initial_string_from_structures
+        struct_paths = [rel_r] + [str(p) for p in intermediates] + [rel_p]
+        string = initial_string_from_structures(struct_paths, cvset, cfg["topology"], n_images)
+        logger(f"[string] initial path through {len(struct_paths)} structures "
+               f"({len(intermediates)} intermediate(s))")
+    else:
+        string = String.linear(z0, z1, n_images, periods=cvset.periods)
     engine = OpenMMEngine(cvset, cfg["topology"], ml_atoms, coords=rel_r, engine_kw=cfg["engine"])
     engine.build(positions_ang=react)
     out = Path(workdir) / "d_swarm"
@@ -44,22 +59,11 @@ def run_swarm(cfg: dict, workdir: Path, do_fes: bool = True, logger=print) -> Pa
                          smwst_kw=cfg["smwst"], outdir=out / "smwst", logger=logger)
     res = runner.run(init_positions=react)
 
-    fes_result = None
-    if do_fes:
-        wf = float(cfg["fes"]["window_force"])
-        samples = fesmod.run_umbrella(engine, cvset, res.string, k=wf, fes_kw=cfg["fes"],
-                                      init_states=runner.image_states, logger=logger)
-        fes_result = fesmod.fes_mbar(samples, res.string.images, wf, cvset, fes_kw=cfg["fes"])
-        barrier = float(np.nanmax(fes_result["F_s"]) - np.nanmin(fes_result["F_s"]))
-        logger(f"[swarm] PMF barrier = {barrier:.2f} kcal/mol")
-
-    analysis.save_results(out, res.string.images, fes_result)
+    run_production_fes(cfg, out, cvset, res.string, engine, runner.image_states, do_fes, logger,
+                       label="string")
     try:
         analysis.plot_convergence(res.history, out / "convergence.png")
-        if fes_result is not None:
-            analysis.plot_pmf(fes_result, out / "pmf.png")
-            analysis.plot_fes_2d(fes_result, out / "fes_2d.png")
-    except Exception as exc:  # plots are a best-effort extra (missing matplotlib, headless backend, …)
-        logger(f"[swarm] skipped plots: {exc}")
-    logger(f"[swarm] done (converged={res.converged}, {res.n_iterations} iters) -> {out}")
+    except Exception as exc:  # convergence plot is a best-effort extra
+        logger(f"[string] skipped convergence plot: {exc}")
+    logger(f"[string] done (converged={res.converged}, {res.n_iterations} iters) -> {out}")
     return swarm_output(workdir)

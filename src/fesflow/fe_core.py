@@ -1,0 +1,66 @@
+"""Shared free-energy back end for the `string` and `umbrella` methods.
+
+Both methods end the same way: umbrella-sample a set of windows (recording energy + structure every
+``record_stride`` steps), build the PMF with MBAR, and extract the TS structure(s) at the barrier(s).
+``string`` optimizes the window path first (SMwST); ``umbrella`` takes a fixed user-defined path. This
+module owns the common tail so the two stages differ only in how they produce the window string.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import List, Optional
+
+import numpy as np
+
+
+def run_production_fes(cfg: dict, outdir, cvset, string, engine, init_states,
+                       do_fes: bool, logger=print, label: str = "production",
+                       segment_bounds: Optional[List[int]] = None) -> dict:
+    """Umbrella-sample `string` (recording), build the MBAR PMF, extract TS structure(s), save artifacts.
+
+    Returns {fes, recording, ts, barrier_kcal}."""
+    from swarmfes import fes as fesmod, analysis
+    from swarmfes.recorder import TrajectoryRecorder
+    from .tsextract import extract_ts
+
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    result = {"fes": None, "recording": None, "ts": [], "barrier_kcal": None}
+
+    if not do_fes:
+        analysis.save_results(out, string.images, None)
+        return result
+
+    wf = float(cfg["fes"]["window_force"])
+    rec_stride = int(cfg["fes"].get("record_stride", 0) or 0)
+    recorder = None
+    if rec_stride > 0:
+        n_atoms = int(np.asarray(engine.get_positions()).shape[0])
+        dt_ps = float(cfg["engine"].get("timestep_fs", 1.0)) / 1000.0
+        recorder = TrajectoryRecorder(out, n_atoms=n_atoms, dt_ps=dt_ps, prefix=label)
+
+    samples = fesmod.run_umbrella(engine, cvset, string, k=wf, fes_kw=cfg["fes"],
+                                  init_states=init_states, recorder=recorder, logger=logger)
+    rec_summary = recorder.close() if recorder else None
+    result["recording"] = rec_summary
+
+    fes_result = fesmod.fes_mbar(samples, string.images, wf, cvset, fes_kw=cfg["fes"])
+    result["fes"] = fes_result
+    barrier = float(np.nanmax(fes_result["F_s"]) - np.nanmin(fes_result["F_s"]))
+    result["barrier_kcal"] = barrier
+    logger(f"[{label}] PMF barrier = {barrier:.2f} kcal/mol")
+
+    if rec_summary and rec_summary.get("nc"):
+        result["ts"] = extract_ts(rec_summary, fes_result, string, cvset, cfg["topology"], out,
+                                  segment_bounds=segment_bounds, logger=logger)
+    else:
+        logger(f"[{label}] record_stride=0 -> no TS structure extracted (set record_stride>0 for `ts`)")
+
+    analysis.save_results(out, string.images, fes_result)
+    try:
+        analysis.plot_pmf(fes_result, out / "pmf.png")
+        if "F_z" in fes_result:
+            analysis.plot_fes_2d(fes_result, out / "fes_2d.png")
+    except Exception as exc:  # plots are best-effort
+        logger(f"[{label}] skipped plots: {exc}")
+    return result
