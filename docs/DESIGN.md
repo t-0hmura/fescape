@@ -21,16 +21,28 @@ with PME; nothing is ever frozen** (positional *restraints* during equilibration
 not).
 
 ```
-STAGES = ["minimize", "equilibrate", "release", "swarm"]
+MM_PREP = ["minimize", "equilibrate", "release"]   # shared, idempotent
 #   minimize     a_min/{R,P}/min.rst7        MM energy minimization (OpenMM, PME, full box)
 #   equilibrate  b_eq/{R,P}/eq.rst7          NVT->NPT with DESCENDING positional restraints on the solute
 #   release      c_release/{R,P}/rel.rst7    restraint-release MD -> relaxed MM-equilibrated end points
-#   swarm        d_swarm/fes.npz, pmf.png    ML/MM SMwST + umbrella/MBAR FES via the swarmfes library
 ```
 
-- `minimize`/`equilibrate`/`release` are **pure MM** (OpenMM, no ML) — fast, standard endpoint relaxation.
-- `swarm` is **ML/MM** (swarmfes: `OpenMMEngine` + `SMwSTRunner` + `fes`), seeded from the released R/P
-  end points; it builds the linear string in CV space and runs the swarm-string + FES.
+The MM prep (pure OpenMM, no ML) is shared by three reaction free-energy **methods**, selected by command:
+
+```
+fesflow string   -> d_swarm/      SMwST optimizes the path, then umbrella/MBAR (swarmfes). Optional
+                                   `intermediates:` give an initial path through several structures.
+fesflow umbrella -> d_umbrella/    umbrella/MBAR along a USER-FIXED reaction coordinate (reaction_path,
+                                   CV space). single segment = concerted, several = multi-step. No SMwST.
+fesflow ts       -> d_committor/   committor (pB): shoot unbiased trajectories from the extracted TS,
+                                   classify into the R/P basins. n_shot_points>1 -> committor distribution.
+```
+
+- `string`/`umbrella` record energy + structure every `record_stride` production steps
+  (`swarmfes.TrajectoryRecorder` -> AMBER NetCDF + npz) and extract the TS structure(s) at the PMF
+  barrier(s) (`tsextract`, one `ts_k.rst7` per barrier for multi-step). `ts` reads those + shoots.
+- The FES tail (record -> umbrella/MBAR -> TS extraction) is shared by `string` and `umbrella` in
+  `fe_core.run_production_fes`; they differ only in how the window string is produced (SMwST vs fixed RC).
 
 ## Reuse of mdflow's design (copied, not imported)
 
@@ -53,17 +65,34 @@ md:
   minimize:    {steps: 5000}
   equilibrate: {restraint_weights: [10,10,5,2,1,0.5,0.2,0.1], per_stage_ps: 50, nvt_ps: 50}
   release:     {ps: 200}    # restraint-free MD to relax
-engine: {mlip: mace, ml_model: mace-off23-small, precision: fp64, platform: auto, temperature_K: 300}
-smwst: {n_images: 16, n_iterations: 60}
+engine: {mlip: mace, ml_model: mace-off23-small, precision: fp64, platform: auto, timestep_fs: 1.0, temperature_K: 300}
+smwst: {n_images: 16, n_iterations: 60}      # string method only
 swarm: {n_swarm: 20, swarm_steps: 20, equil_steps: 2000}
-fes:   {window_force: 60, window_steps: 200000, n_bins_s: 50}
+fes:   {window_force: 60, window_steps: 200000, n_bins_s: 50, record_stride: 10}
+
+# string: optional initial path through intermediate structures (same topology)
+intermediates: [int1.rst7]
+
+# umbrella: fixed reaction coordinate in CV space (single segment = concerted, several = multi-step)
+reaction_path:
+  segments:
+    - {from_cv: [1.43, 3.30], to_cv: [2.80, 1.54], n_windows: 16}
+
+# ts: committor basins (CV-space predicates) + shooting parameters
+committor:
+  basin_R: {cv: cv0, op: '<', val: 1.8}
+  basin_P: {cv: cv0, op: '>', val: 2.5}
+  n_shots: 100
+  n_shot_points: 1            # >1 -> committor distribution over near-barrier frames
 hpc:   {site: pbs, ...}
 ```
 
-`engine`/`smwst`/`swarm`/`fes` blocks are passed straight to swarmfes. fesflow owns only `md.*` (the MM
-prep stages) and the orchestration.
+`engine`/`smwst`/`swarm`/`fes` blocks are passed straight to swarmfes. fesflow owns `md.*` (the MM prep),
+`reaction_path`/`committor`/`intermediates`/`record_stride`, and the orchestration.
 
 ## Status
 
-Scaffold. Stages minimize/equilibrate/release (OpenMM MM) + swarm (swarmfes) + CLI + idempotent pipeline.
-Independent private repo; depends on swarmfes. Runs in the swarmfes conda env (MACE) or swarmfes-uma (UMA).
+Implemented + validated on alanine (CPU): MM prep (minimize/equilibrate/release) + three reaction-FES
+methods (`string`, `umbrella`, `ts`) with per-step recording and TS extraction. umbrella PMF + TS
+extraction + committor (single pB and distribution) verified end to end. Independent private repo; depends
+on swarmfes. Runs in the swarmfes conda env (MACE) or swarmfes-uma (UMA).
