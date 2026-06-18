@@ -24,6 +24,13 @@ production steps and extract the TS structure(s) at the PMF barrier; `ts` valida
 See `docs/DESIGN.md`. The MM prep delegates to OpenMM; the FES methods delegate to swarmfes
 (SMwST + umbrella/MBAR).
 
+> **Choosing `intermediates` / `reaction_path`.** The initial path follows your CV waypoints / intermediate
+> structures *faithfully* (periodic-CV-aware). So `string` intermediates should be **sensible, low-energy**
+> structures of the **same topology** (genuine reaction intermediates), and `umbrella` segments should trace
+> a reasonable route in CV space — a high-energy or strained waypoint forces a strained initial path and the
+> chained equilibration can diverge (you'll get a clear error naming the offending image). For a simple
+> two-state reaction with no real intermediate, omit `intermediates` and let `string` build the direct path.
+
 ## Install
 
 fesflow runs in a swarmfes conda env (it depends on swarmfes + OpenMM). Create the swarmfes env
