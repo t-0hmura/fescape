@@ -11,7 +11,8 @@ from typing import List
 
 import numpy as np
 
-from ..committor import shoot_committor
+from ..committor import shoot_committor, committor_distribution
+from ..tsextract import select_shooting_points
 
 
 def committor_output(workdir: Path) -> Path:
@@ -53,19 +54,31 @@ def run_committor_stage(cfg: dict, workdir: Path, logger=print) -> Path:
     out = Path(workdir) / "d_committor"
     out.mkdir(parents=True, exist_ok=True)
 
+    n_points = int(com.get("n_shot_points", 1) or 1)
+    n_shots, max_steps, check_every = int(com["n_shots"]), int(com["max_steps"]), int(com["check_every"])
     results = []
     for ts_path in ts_files:
         pos = read_positions_ang(str(ts_path), cfg["topology"])
         engine = OpenMMEngine(cvset, cfg["topology"], ml_atoms, coords=str(ts_path),
                               engine_kw=cfg["engine"])
         engine.build(positions_ang=pos)
-        logger(f"[ts] committor shooting from {ts_path.name}")
-        res = shoot_committor(engine, cvset, pos, com["basin_R"], com["basin_P"],
-                              n_shots=int(com["n_shots"]), max_steps=int(com["max_steps"]),
-                              check_every=int(com["check_every"]), logger=logger)
+
+        points = []
+        if n_points > 1:
+            method_dir = ts_path.parent
+            prefix = "umbrella" if method_dir.name == "d_umbrella" else "string"
+            points = select_shooting_points(method_dir, prefix, cvset, n_points)
+        if points:
+            logger(f"[ts] committor distribution from {len(points)} near-barrier frames ({ts_path.name})")
+            res = committor_distribution(engine, cvset, points, com["basin_R"], com["basin_P"],
+                                         n_shots, max_steps, check_every, logger=logger)
+        else:
+            logger(f"[ts] committor shooting from {ts_path.name}")
+            res = shoot_committor(engine, cvset, pos, com["basin_R"], com["basin_P"],
+                                  n_shots, max_steps, check_every, logger=logger)
+            np.save(out / f"outcomes_{ts_path.stem}.npy", np.array(res.pop("outcomes")))
         res["ts"] = str(ts_path)
-        np.save(out / f"outcomes_{ts_path.stem}.npy", np.array(res["outcomes"]))
-        results.append({k: v for k, v in res.items() if k != "outcomes"})
+        results.append(res)
 
     with open(out / "committor.json", "w") as fh:
         json.dump({"committor": results}, fh, indent=2)

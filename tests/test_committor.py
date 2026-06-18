@@ -54,3 +54,21 @@ def test_committor_balanced_at_symmetric_barrier():
                           check_every=10, logger=lambda *_: None)
     assert res["n_uncommitted"] == 0                          # all commit within max_steps
     assert 0.25 < res["pB"] < 0.75                            # symmetric barrier -> pB ~ 0.5
+
+
+def test_committor_distribution_spans_basins():
+    pytest.importorskip("swarmfes")
+    from swarmfes.cv import CollectiveVariable, CVSet
+    from swarmfes.engines.mock import MockEngine, double_well
+    from fesflow.committor import committor_distribution
+    cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
+    eng = MockEngine(cvset, potential=double_well(4.0), dt=5e-3)
+    bR = {"cv": "x", "op": "<", "val": -0.8}
+    bP = {"cv": "x", "op": ">", "val": 0.8}
+    points = [np.array([-1.0]), np.array([0.0]), np.array([1.0])]   # R well, barrier, P well
+    res = committor_distribution(eng, cvset, points, bR, bP, n_shots=8, max_steps=500,
+                                 check_every=10, logger=lambda *_: None)
+    assert res["n_points"] == 3 and len(res["pB_distribution"]) == 3
+    assert res["pB_distribution"][0] < 0.3                    # deep R -> pB ~ 0
+    assert res["pB_distribution"][2] > 0.7                    # deep P -> pB ~ 1
+    assert np.isfinite(res["pB_mean"])

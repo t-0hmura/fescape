@@ -11,8 +11,18 @@ positional *restraints*, released before the production/ML/MM stages). The stage
 
 ## Pipeline
 
-`minimize → equilibrate → release → swarm` (see `docs/DESIGN.md`). The first three are MM (OpenMM); the
-last delegates to swarmfes (SMwST + umbrella/MBAR FES).
+Shared **MM endpoint prep** `minimize → equilibrate → release` (OpenMM, full PME box), then one of three
+reaction free-energy methods. `string` and `umbrella` record energy + structure every `record_stride`
+production steps and extract the TS structure(s) at the PMF barrier; `ts` validates them by committor.
+
+| command | what it does |
+|---|---|
+| `fesflow string`   | SMwST optimizes the path, then umbrella/MBAR → PMF + TS. Optional `intermediates:` give an initial path through several structures (multi-step). |
+| `fesflow umbrella`  | PMF along a **fixed** reaction coordinate you define in CV space (`reaction_path.segments`; one segment = concerted, several = multi-step). No path optimization. |
+| `fesflow ts`        | **Committor (pB)** validation of the extracted TS: shoot unbiased trajectories, classify into the R/P basins (`committor.basin_R/basin_P`); `n_shot_points>1` gives the committor distribution. |
+
+See `docs/DESIGN.md`. The MM prep delegates to OpenMM; the FES methods delegate to swarmfes
+(SMwST + umbrella/MBAR).
 
 ## Install
 
@@ -27,11 +37,15 @@ pip install git+https://github.com/t-0hmura/fesflow.git
 ## Usage
 
 ```bash
-fesflow init -o system.yaml      # write a template config
-# edit system.yaml: topology/reactant/product, ml_region, cvs, md/engine/smwst/swarm/fes
-fesflow run -c system.yaml       # full pipeline (idempotent; resume with --from/--to)
-fesflow status -c system.yaml    # per-stage completion
-fesflow swarm -c system.yaml     # run only the ML/MM swarm-string stage
+fesflow init -o system.yaml       # write a template config (shows reaction_path / committor blocks)
+# edit system.yaml: topology/reactant/product, ml_region, cvs, md/engine/...
+
+fesflow string   -c system.yaml   # MM prep -> SMwST -> umbrella/MBAR -> PMF + TS
+fesflow umbrella -c system.yaml   # MM prep -> umbrella along your fixed reaction coordinate -> PMF + TS
+fesflow ts       -c system.yaml   # committor (pB) validation of the TS from string/umbrella
+
+fesflow status -c system.yaml     # per-stage completion (MM prep + string)
+fesflow run -c system.yaml        # alias of `string` (idempotent; resume with --from/--to)
 ```
 
 ## License

@@ -62,3 +62,24 @@ def shoot_committor(engine, cvset, positions_ang, basin_R, basin_P, n_shots: int
     logger(f"[committor] pB={pB:.3f}  (P={n_P}, R={n_R}, uncommitted={n_U}/{n_shots})")
     return {"pB": pB, "n_P": n_P, "n_R": n_R, "n_uncommitted": n_U, "n_shots": n_shots,
             "outcomes": outcomes}
+
+
+def committor_distribution(engine, cvset, points, basin_R, basin_P, n_shots: int, max_steps: int,
+                           check_every: int, logger=print) -> dict:
+    """Committor distribution over a shooting-point ensemble near the barrier.
+
+    Shoots ``n_shots`` trajectories from each point; the spread of per-point pB tests the reaction
+    coordinate (a good TS ensemble peaks at pB ~ 0.5)."""
+    per_point = []
+    for pi, pos in enumerate(points):
+        res = shoot_committor(engine, cvset, pos, basin_R, basin_P, n_shots, max_steps, check_every,
+                              base_seed=90001 + 1009 * pi, logger=lambda *_: None)
+        logger(f"[committor] point {pi:2d}: pB={res['pB']:.3f} "
+               f"(P={res['n_P']}, R={res['n_R']}, U={res['n_uncommitted']})")
+        per_point.append({k: v for k, v in res.items() if k != "outcomes"})
+    pBs = np.array([p["pB"] for p in per_point if np.isfinite(p["pB"])])
+    mean = float(np.mean(pBs)) if pBs.size else float("nan")
+    logger(f"[committor] distribution over {len(points)} points: <pB>={mean:.3f} "
+           f"(std {float(np.std(pBs)) if pBs.size else float('nan'):.3f})")
+    return {"pB_mean": mean, "n_points": len(points),
+            "pB_distribution": [p["pB"] for p in per_point], "per_point": per_point}

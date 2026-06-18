@@ -22,6 +22,37 @@ def frame_s(rec_summary: dict, fes_result: dict, string, cvset) -> np.ndarray:
     return np.asarray(s_frames, float)
 
 
+def select_shooting_points(method_dir, prefix: str, cvset, n_points: int,
+                           tol: float = 0.05) -> List[np.ndarray]:
+    """Recorded frames near the PMF barrier, as committor shooting points (coords (n_atoms,3), Angstrom).
+
+    Reads the method's recording (``<prefix>.nc`` + ``.npz``), its saved string and PMF, projects every
+    recorded frame onto s, and returns up to ``n_points`` frames within ``tol`` of the barrier s (falling
+    back to the closest frames if none are within tol)."""
+    from parmed.amber import NetCDFTraj
+    from swarmfes.fes import path_cv, auto_lambda
+    from swarmfes.string import String
+
+    md = Path(method_dir)
+    nc = md / f"{prefix}.nc"
+    if not nc.exists():
+        return []
+    fes = np.load(md / "fes.npz")
+    barrier_s = float(fes["s"][np.nanargmax(fes["F_s"])])
+    string = String(np.load(md / "string_final.npy"), periods=cvset.periods)
+    cv = np.load(md / f"{prefix}.npz")["cv"]
+    s_frames, _ = path_cv(cv, string.images, auto_lambda(string), cvset)
+    dist = np.abs(np.asarray(s_frames) - barrier_s)
+    near = np.where(dist <= tol)[0]
+    if near.size == 0:
+        near = np.argsort(dist)[:n_points]
+    pick = near[np.linspace(0, near.size - 1, min(n_points, near.size)).astype(int)]
+    traj = NetCDFTraj.open_old(str(nc))
+    coords = np.asarray(traj.coordinates)
+    traj.close()
+    return [coords[i] for i in pick]
+
+
 def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str, outdir,
                segment_bounds: Optional[List[int]] = None, logger=print) -> List[dict]:
     """Write the TS structure(s) at the PMF barrier(s). Returns one dict per TS."""
