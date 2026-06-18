@@ -1,0 +1,122 @@
+"""Pipeline orchestration logic — stage runners are stubbed so nothing touches OpenMM/MD.
+
+Each stub records its call and writes the stage's sentinel output, so the real ``_done``/``status``
+machinery (which checks those files) drives skip/force/--from behaviour exactly as in a real run.
+"""
+import pytest
+
+from fesflow.pipeline import STAGES, status, run_pipeline, _stage_index
+from fesflow.stages.minimize import min_output
+from fesflow.stages.equilibrate import eq_output
+from fesflow.stages.release import release_output
+from fesflow.stages.swarm import swarm_output
+
+
+@pytest.fixture
+def stubbed(monkeypatch, tmp_path):
+    """Patch the four stage runners to record calls + create their sentinel outputs."""
+    calls = []
+
+    def touch(p):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x")
+
+    def fake_min(cfg, ep, wd, logger=print):
+        calls.append(("minimize", ep)); touch(min_output(wd, ep))
+
+    def fake_eq(cfg, ep, wd, logger=print):
+        calls.append(("equilibrate", ep)); touch(eq_output(wd, ep))
+
+    def fake_rel(cfg, ep, wd, logger=print):
+        calls.append(("release", ep)); touch(release_output(wd, ep))
+
+    def fake_swarm(cfg, wd, do_fes=True, logger=print):
+        calls.append(("swarm", do_fes)); touch(swarm_output(wd))
+
+    monkeypatch.setattr("fesflow.stages.minimize.run_minimize", fake_min)
+    monkeypatch.setattr("fesflow.stages.equilibrate.run_equilibrate", fake_eq)
+    monkeypatch.setattr("fesflow.stages.release.run_release", fake_rel)
+    monkeypatch.setattr("fesflow.stages.swarm.run_swarm", fake_swarm)
+    return calls, tmp_path
+
+
+def _stage_names(calls):
+    out = []
+    for name, _ in calls:
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def test_stage_order_is_fixed():
+    assert STAGES == ["minimize", "equilibrate", "release", "swarm"]
+
+
+def test_status_all_pending(tmp_path):
+    assert status(tmp_path) == {s: False for s in STAGES}
+
+
+def test_stage_index_validation():
+    assert _stage_index(None, 0) == 0
+    assert _stage_index("release", 0) == 2
+    with pytest.raises(ValueError):
+        _stage_index("nonsense", 0)
+
+
+def test_full_run_executes_all_stages_in_order(stubbed):
+    calls, wd = stubbed
+    st = run_pipeline({}, wd, logger=lambda *a: None)
+    assert _stage_names(calls) == STAGES
+    assert all(st.values())
+    # endpoint stages run for both R and P
+    assert ("minimize", "R") in calls and ("minimize", "P") in calls
+
+
+def test_idempotent_skip_on_rerun(stubbed):
+    calls, wd = stubbed
+    run_pipeline({}, wd, logger=lambda *a: None)
+    calls.clear()
+    run_pipeline({}, wd, logger=lambda *a: None)  # everything already done
+    assert calls == []
+
+
+def test_force_reruns_everything(stubbed):
+    calls, wd = stubbed
+    run_pipeline({}, wd, logger=lambda *a: None)
+    calls.clear()
+    run_pipeline({}, wd, force=True, logger=lambda *a: None)
+    assert _stage_names(calls) == STAGES
+
+
+def test_from_stage_forces_rerun_from_there(stubbed):
+    calls, wd = stubbed
+    run_pipeline({}, wd, logger=lambda *a: None)
+    calls.clear()
+    # --from release: reruns release + swarm even though their outputs exist, but NOT minimize/equilibrate
+    run_pipeline({}, wd, from_stage="release", logger=lambda *a: None)
+    assert _stage_names(calls) == ["release", "swarm"]
+
+
+def test_to_stage_limits_end(stubbed):
+    calls, wd = stubbed
+    run_pipeline({}, wd, to_stage="equilibrate", logger=lambda *a: None)
+    assert _stage_names(calls) == ["minimize", "equilibrate"]
+    assert not swarm_output(wd).exists()
+
+
+def test_from_after_to_raises(stubbed):
+    _, wd = stubbed
+    with pytest.raises(ValueError):
+        run_pipeline({}, wd, from_stage="swarm", to_stage="minimize", logger=lambda *a: None)
+
+
+def test_unknown_stage_name_raises(stubbed):
+    _, wd = stubbed
+    with pytest.raises(ValueError):
+        run_pipeline({}, wd, from_stage="bogus", logger=lambda *a: None)
+
+
+def test_no_fes_flag_propagates(stubbed):
+    calls, wd = stubbed
+    run_pipeline({}, wd, do_fes=False, logger=lambda *a: None)
+    assert ("swarm", False) in calls

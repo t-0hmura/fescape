@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .._omm import make_system, build_context, set_positions, save_rst7, _omm
+from .._omm import make_system, build_context, set_positions, save_rst7, input_box, _omm
 
 
 def min_output(workdir: Path, endpoint: str) -> Path:
@@ -17,9 +17,14 @@ def run_minimize(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Path:
     prm, system = make_system(cfg["topology"], md)
     inp = (app.AmberInpcrdFile(coords) if coords.endswith((".rst7", ".inpcrd", ".ncrst"))
            else app.PDBFile(coords))
+    box = input_box(inp)
+    if box is None:
+        raise ValueError(
+            f"{endpoint} input {coords} has no periodic box; fesflow runs PME and requires an MD-ready "
+            "(solvated, boxed) input. Build the box + AMBER parameters before running fesflow.")
     ctx, integ, plat = build_context(system, md, cfg["engine"]["platform"], cfg["engine"]["precision"])
     logger(f"[minimize {endpoint}] platform={plat}")
-    set_positions(ctx, inp.positions, inp.boxVectors)
+    set_positions(ctx, inp.positions, box)
     mm.LocalEnergyMinimizer.minimize(ctx, maxIterations=int(md["minimize"]["steps"]))
     out = min_output(workdir, endpoint)
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -1,0 +1,52 @@
+import yaml
+from click.testing import CliRunner
+
+from fesflow.cli import main
+from fesflow.config import load_config
+
+
+def test_version():
+    r = CliRunner().invoke(main, ["version"])
+    assert r.exit_code == 0
+    assert "fesflow" in r.output
+
+
+def test_init_writes_template(tmp_path):
+    out = tmp_path / "system.yaml"
+    r = CliRunner().invoke(main, ["init", "-o", str(out)])
+    assert r.exit_code == 0, r.output
+    assert out.exists()
+    txt = out.read_text()
+    assert "cvs:" in txt and "ml_region:" in txt
+
+
+def test_template_is_valid_yaml():
+    from fesflow.cli import TEMPLATE
+    doc = yaml.safe_load(TEMPLATE)
+    # the template advertises every required key, so users can fill values in place
+    for key in ("topology", "reactant", "product", "ml_region", "cvs"):
+        assert key in doc
+
+
+def test_template_loads_after_filling_ml_region(tmp_path):
+    # the bare template has an empty ml_region; once filled it must pass load_config
+    from fesflow.cli import TEMPLATE
+    doc = yaml.safe_load(TEMPLATE)
+    doc["ml_region"] = [0, 1, 2]
+    p = tmp_path / "system.yaml"
+    p.write_text(yaml.safe_dump(doc))
+    cfg = load_config(str(p))
+    assert cfg["smwst"]["n_images"] >= 2
+    assert cfg["md"]["release"]["ps"] > 0
+
+
+def test_status_command_reports_all_pending(tmp_path):
+    p = tmp_path / "system.yaml"
+    p.write_text(yaml.safe_dump({
+        "topology": "system.prmtop", "reactant": "r.rst7", "product": "p.rst7",
+        "ml_region": [0, 1], "cvs": [{"kind": "distance", "atoms": [[0, 1]]}],
+    }))
+    r = CliRunner().invoke(main, ["status", "-c", str(p), "-w", str(tmp_path)])
+    assert r.exit_code == 0, r.output
+    for stage in ("minimize", "equilibrate", "release", "swarm"):
+        assert f"[ ] {stage}" in r.output

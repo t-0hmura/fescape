@@ -31,18 +31,31 @@ def status(workdir: Path) -> Dict[str, bool]:
     return {s: _done(workdir, s) for s in STAGES}
 
 
+def _stage_index(stage: Optional[str], default: int) -> int:
+    if stage is None:
+        return default
+    if stage not in STAGES:
+        raise ValueError(f"unknown stage {stage!r}; expected one of {STAGES}")
+    return STAGES.index(stage)
+
+
 def run_pipeline(cfg: dict, workdir: Path, from_stage: Optional[str] = None,
                  to_stage: Optional[str] = None, force: bool = False, do_fes: bool = True,
                  logger=print) -> Dict[str, bool]:
     wd = Path(workdir)
     wd.mkdir(parents=True, exist_ok=True)
-    start = STAGES.index(from_stage) if from_stage else 0
-    end = STAGES.index(to_stage) if to_stage else len(STAGES) - 1
+    start = _stage_index(from_stage, 0)
+    end = _stage_index(to_stage, len(STAGES) - 1)
+    if start > end:
+        raise ValueError(f"--from {from_stage!r} comes after --to {to_stage!r}")
+    # An explicit --from means "redo from here": its outputs (and everything downstream) are stale, so
+    # rerun them even if the sentinels exist. A bare run stays idempotent (resume, skipping done stages).
+    force_from = force or (from_stage is not None)
     from .stages import minimize, equilibrate, release, swarm
 
     for i in range(start, end + 1):
         stage = STAGES[i]
-        if not force and _done(wd, stage):
+        if not force_from and _done(wd, stage):
             logger(f"[skip] {stage} (outputs exist)")
             continue
         logger(f"=== {stage} ===")

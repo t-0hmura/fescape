@@ -1,0 +1,22 @@
+name: CI
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # fesflow's orchestration / config / box-math layer imports OpenMM, parmed and swarmfes lazily
+      # (only inside the stage functions, which the tests stub out), so the suite runs on a CPU runner
+      # with no GPU/MD stack. Install fesflow itself WITHOUT deps (swarmfes is a private GPU package),
+      # then add only the thin libraries the importable code path needs.
+      - name: Install (fesflow core, no MD/ML deps)
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-deps -e .
+          pip install numpy click pyyaml jinja2 pytest
+      - name: Test
+        run: pytest -q

@@ -59,7 +59,7 @@ def run_swarm(cfg: dict, workdir: Path, do_fes: bool = True, logger=print) -> Pa
         if fes_result is not None:
             analysis.plot_pmf(fes_result, out / "pmf.png")
             analysis.plot_fes_2d(fes_result, out / "fes_2d.png")
-    except ImportError:
-        logger("[swarm] matplotlib not installed; skipped plots")
+    except Exception as exc:  # plots are a best-effort extra (missing matplotlib, headless backend, …)
+        logger(f"[swarm] skipped plots: {exc}")
     logger(f"[swarm] done (converged={res.converged}, {res.n_iterations} iters) -> {out}")
     return swarm_output(workdir)

@@ -23,8 +23,8 @@ def _omm():
     return mm, app, unit
 
 
-def make_system(prmtop: str, md_cfg: dict, restrained: bool = False):
-    """Build the MM System (PME). If restrained, also add a positional-restraint force (k off by default)."""
+def make_system(prmtop: str, md_cfg: dict):
+    """Build the MM System (PME) from an AMBER prmtop. Callers add restraint/barostat forces as needed."""
     mm, app, unit = _omm()
     prm = app.AmberPrmtopFile(prmtop)
     constraints = {"HBonds": app.HBonds, "AllBonds": app.AllBonds,
@@ -33,6 +33,17 @@ def make_system(prmtop: str, md_cfg: dict, restrained: bool = False):
                               nonbondedCutoff=md_cfg["nonbonded_cutoff_nm"] * unit.nanometer,
                               constraints=constraints, rigidWater=True)
     return prm, system
+
+
+def input_box(inp):
+    """Periodic box vectors from an AmberInpcrdFile (.boxVectors) or a PDBFile (topology box). None if absent.
+
+    PME needs a periodic box; an MD-ready input must carry one. AmberInpcrdFile exposes ``.boxVectors`` while
+    PDBFile carries the box on its topology (from CRYST1) — normalize both here."""
+    box = getattr(inp, "boxVectors", None)
+    if box is None and hasattr(inp, "topology"):
+        box = inp.topology.getPeriodicBoxVectors()
+    return box
 
 
 def solute_heavy_indices(topology) -> List[int]:
@@ -91,8 +102,21 @@ def set_positions(context, positions, box=None):
         context.setPeriodicBoxVectors(*box)
 
 
+def _box_from_vectors(bv: np.ndarray) -> List[float]:
+    """[a, b, c, alpha, beta, gamma] (Angstrom / degrees) from a 3x3 box-vector matrix.
+
+    Derives the angles from the vectors rather than assuming 90 degrees, so triclinic and
+    truncated-octahedron boxes (Amber's default solvation box, angles ~109.47 deg) round-trip correctly."""
+    a, b, c = np.asarray(bv[0]), np.asarray(bv[1]), np.asarray(bv[2])
+    la, lb, lc = float(np.linalg.norm(a)), float(np.linalg.norm(b)), float(np.linalg.norm(c))
+    alpha = float(np.degrees(np.arccos(np.dot(b, c) / (lb * lc))))
+    beta = float(np.degrees(np.arccos(np.dot(a, c) / (la * lc))))
+    gamma = float(np.degrees(np.arccos(np.dot(a, b) / (la * lb))))
+    return [la, lb, lc, alpha, beta, gamma]
+
+
 def save_rst7(context, prmtop: str, out_path: str) -> None:
-    """Write current positions + box to an Amber rst7 via parmed."""
+    """Write current positions + box to an Amber rst7 via parmed (triclinic-safe box)."""
     from openmm import unit
     import parmed
     st = context.getState(getPositions=True)
@@ -100,5 +124,5 @@ def save_rst7(context, prmtop: str, out_path: str) -> None:
     bv = context.getState().getPeriodicBoxVectors(asNumpy=True).value_in_unit(unit.angstrom)
     s = parmed.load_file(prmtop)
     s.coordinates = np.asarray(pos)
-    s.box = [bv[0][0], bv[1][1], bv[2][2], 90.0, 90.0, 90.0]
+    s.box = _box_from_vectors(np.asarray(bv))
     s.save(out_path, overwrite=True)
