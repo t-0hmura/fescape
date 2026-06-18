@@ -42,8 +42,16 @@ def build_fixed_string(reaction_path: dict, periods, z_react: Optional[np.ndarra
         n = int(seg.get("n_windows", 16))
         if n < 2:
             raise ValueError(f"segment {si}: n_windows must be >= 2")
+        # periodic-aware delta so a torsion segment crossing the +-pi seam follows the SHORTEST arc
+        # (plain b-a would sweep the long way around through 0); matches String.linear / cvset.diff.
+        per = np.asarray(periods, float)
+        delta = b - a
+        finite = np.isfinite(per)
+        if finite.any():
+            p = per[finite]
+            delta[finite] = (delta[finite] + p / 2.0) % p - p / 2.0
         ts = np.linspace(0.0, 1.0, n)
-        pts = a[None, :] + ts[:, None] * (b - a)[None, :]
+        pts = a[None, :] + ts[:, None] * delta[None, :]
         if si > 0:
             pts = pts[1:]   # drop the intermediate shared with the previous segment's end
         images.extend(pts)

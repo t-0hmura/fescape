@@ -44,6 +44,15 @@ def test_rejects_short_segment():
                            periods=np.array([np.inf]))
 
 
+def test_build_fixed_string_periodic_shortest_path():
+    # a torsion segment from +3.0 to -3.0 rad must cross the +-pi seam (short, +0.28 rad), NOT sweep
+    # the long way through 0; with the bug, the middle window would land near 0.
+    rp = {"segments": [{"from_cv": [3.0], "to_cv": [-3.0], "n_windows": 5}]}
+    string, _ = build_fixed_string(rp, periods=np.array([2 * np.pi]))
+    centers = string.images[:, 0]
+    assert np.all(np.abs(centers) > 2.5), centers          # all near +-pi, none near 0
+
+
 def test_initial_string_from_structures(monkeypatch):
     from swarmfes.cv import CollectiveVariable, CVSet
     import fesflow.rxnpath as rx

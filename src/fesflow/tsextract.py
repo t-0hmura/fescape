@@ -41,7 +41,9 @@ def select_shooting_points(method_dir, prefix: str, cvset, n_points: int,
     barrier_s = float(fes["s"][np.nanargmax(fes["F_s"])])
     string = String(np.load(md / "string_final.npy"), periods=cvset.periods)
     cv = np.load(md / f"{prefix}.npz")["cv"]
-    s_frames, _ = path_cv(cv, string.images, auto_lambda(string), cvset)
+    # reuse the lambda the PMF was built with (persisted to fes.npz); fall back to auto only if absent
+    lam = float(fes["lambda"]) if "lambda" in fes.files else auto_lambda(string)
+    s_frames, _ = path_cv(cv, string.images, lam, cvset)
     dist = np.abs(np.asarray(s_frames) - barrier_s)
     near = np.where(dist <= tol)[0]
     if near.size == 0:
@@ -94,7 +96,9 @@ def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str
         name = f"ts_{si + 1}.rst7" if multi else "ts.rst7"
         path = out / name
         st.save(str(path), overwrite=True)
-        barrier = float(np.nanmax(Fseg) - np.nanmin(F))
+        # per-segment activation: measure from THIS segment's basin (not the global PMF minimum), so a
+        # multi-step step-2 barrier is referenced to the intermediate, not the overall reactant.
+        barrier = float(np.nanmax(Fseg) - np.nanmin(Fseg))
         results.append({"ts": str(path), "frame": idx, "s_frame": float(s_frames[idx]),
                         "barrier_s": star, "barrier_kcal": barrier, "segment": si + 1})
         logger(f"[ts] segment {si + 1}: barrier at s={star:.3f} ({barrier:.2f} kcal/mol) -> "
