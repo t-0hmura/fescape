@@ -1,4 +1,4 @@
-"""Stage — `fesflow umbrella`: PMF along a user-defined FIXED reaction coordinate (no path optimization).
+"""Stage — `fescout umbrella`: PMF along a user-defined FIXED reaction coordinate (no path optimization).
 
 The window string is built from ``reaction_path`` (CV-space waypoints; single segment = concerted,
 multiple = multi-step), each window is seeded by chained restrained equilibration along that path, and

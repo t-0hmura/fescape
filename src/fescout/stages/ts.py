@@ -1,4 +1,4 @@
-"""Stage — `fesflow ts`: committor (pB) validation of the TS from a prior string/umbrella run.
+"""Stage — `fescout ts`: committor (pB) validation of the TS from a prior string/umbrella run.
 
 Finds the TS structure(s) written by `string`/`umbrella` (``ts.rst7`` for a concerted reaction, or
 ``ts_1.rst7``, ``ts_2.rst7`` … for multi-step), shoots unbiased trajectories from each, and reports pB.
@@ -43,7 +43,7 @@ def run_committor_stage(cfg: dict, workdir: Path, logger=print) -> Path:
     ts_files = _locate_ts(Path(workdir), cfg)
     if not ts_files:
         raise FileNotFoundError(
-            "no TS structure found; run `fesflow string` or `fesflow umbrella` first "
+            "no TS structure found; run `fescout string` or `fescout umbrella` first "
             "(with record_stride > 0 so a TS structure is extracted)")
     com = cfg["committor"]
     if com.get("basin_R") is None or com.get("basin_P") is None:

@@ -1,4 +1,4 @@
-"""fesflow — automated reaction free-energy pipeline.
+"""FEScout — Free Energy Surface Calculation via string Optimization, Umbrella sampling, and TS validation.
 
 Two MD-ready endpoint structures -> MM minimize / equilibrate / restraint-release -> ML/MM swarm-string
 FES (via the swarmfes library). Stage-orchestration design adapted from mdflow. See docs/DESIGN.md.

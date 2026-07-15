@@ -1,4 +1,4 @@
-"""Stage — `fesflow string`: ML/MM swarm-string (SMwST) FES, seeded from the released endpoints.
+"""Stage — `fescout string`: ML/MM swarm-string (SMwST) FES, seeded from the released endpoints.
 
 SMwST optimizes the window path; the shared free-energy back end then records frames, runs MBAR, and
 extracts the TS structure(s). (Kept as ``run_swarm`` / ``swarm_output`` for the pipeline registry.)

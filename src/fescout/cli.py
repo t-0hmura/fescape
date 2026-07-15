@@ -1,4 +1,4 @@
-"""fesflow CLI: drive the MD-ready-endpoints -> ML/MM swarm-string reaction-FES pipeline."""
+"""fescout CLI: drive the MD-ready-endpoints -> ML/MM swarm-string reaction-FES pipeline."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,7 +8,7 @@ import click
 from . import __version__
 
 TEMPLATE = """\
-# fesflow pipeline config. Inputs must be MD-ready (H added, periodic box + AMBER parm built by you).
+# fescout pipeline config. Inputs must be MD-ready (H added, periodic box + AMBER parm built by you).
 topology: system.prmtop
 reactant: reactant.rst7        # MD-ready reactant coordinates (same topology as product)
 product:  product.rst7         # MD-ready product coordinates
@@ -47,14 +47,17 @@ fes:    {window_force: 60, window_steps: 200000, n_bins_s: 50, record_stride: 10
 
 
 @click.group()
-@click.version_option(__version__, message="fesflow %(version)s")
+@click.version_option(__version__, message="FEScout %(version)s")
 def main() -> None:
-    """fesflow — automated reaction free-energy pipeline (MM prep -> ML/MM swarm-string FES)."""
+    """FEScout — Free Energy Surface Calculation via string Optimization, Umbrella sampling, and TS validation.
+
+    ML/MM reaction FES from MD-ready endpoints (MM prep -> ML/MM swarm-string FES).
+    """
 
 
 @main.command()
 def version() -> None:
-    click.echo(f"fesflow {__version__}")
+    click.echo(f"fescout {__version__}")
 
 
 @main.command()
@@ -71,7 +74,7 @@ def _drive(config: str, workdir, frm, to, force, do_fes):
     cfg = load_config(config)
     wd = workdir or cfg["_root"]
     st = run_pipeline(cfg, wd, from_stage=frm, to_stage=to, force=force, do_fes=do_fes, logger=click.echo)
-    click.echo(f"[fesflow] status: {st}")
+    click.echo(f"[fescout] status: {st}")
 
 
 @main.command()
@@ -112,7 +115,7 @@ def umbrella(config, workdir, force, do_fes) -> None:
     cfg = load_config(config)
     wd = workdir or cfg["_root"]
     st = run_umbrella_pipeline(cfg, wd, force=force, do_fes=do_fes, logger=click.echo)
-    click.echo(f"[fesflow] umbrella status: {st}")
+    click.echo(f"[fescout] umbrella status: {st}")
 
 
 @main.command()
@@ -127,7 +130,7 @@ def ts(config, workdir) -> None:
     cfg = load_config(config)
     wd = workdir or cfg["_root"]
     out = run_committor_stage(cfg, wd, logger=click.echo)
-    click.echo(f"[fesflow] committor -> {out}")
+    click.echo(f"[fescout] committor -> {out}")
 
 
 @main.command()

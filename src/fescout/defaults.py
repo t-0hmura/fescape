@@ -1,6 +1,6 @@
-"""Single source of truth for fesflow defaults (mdflow-style). Merged with system.yaml.
+"""Single source of truth for fescout defaults (mdflow-style). Merged with system.yaml.
 
-fesflow owns the MM-prep blocks (md.*) + orchestration; the engine/smwst/swarm/fes blocks are passed
+fescout owns the MM-prep blocks (md.*) + orchestration; the engine/smwst/swarm/fes blocks are passed
 straight through to the swarmfes library.
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ MD_KW: Dict[str, Any] = {
     "restraint_mask": "protein_heavy",  # which atoms get the equilibration positional restraint
 }
 
-# Passed verbatim to swarmfes (see swarmfes.defaults). fesflow only sets sensible pipeline defaults.
+# Passed verbatim to swarmfes (see swarmfes.defaults). fescout only sets sensible pipeline defaults.
 ENGINE_KW: Dict[str, Any] = {"mlip": "mace", "precision": "fp64", "platform": "auto",
                              "timestep_fs": 1.0, "temperature_K": 300.0}
 SMWST_KW: Dict[str, Any] = {"n_images": 16, "n_iterations": 60}
@@ -38,7 +38,7 @@ FES_KW: Dict[str, Any] = {"window_force": 60.0, "window_steps": 200000, "window_
 # committor (the `ts` command): shoot unbiased trajectories from the TS, classify into the R / P basins.
 COMMITTOR_KW: Dict[str, Any] = {"n_shots": 100, "max_steps": 5000, "check_every": 50, "n_shot_points": 1,
                                 "basin_R": None, "basin_P": None}
-HPC_KW: Dict[str, Any] = {"site": "local", "jobname": "fesflow"}
+HPC_KW: Dict[str, Any] = {"site": "local", "jobname": "fescout"}
 
 
 def deep_merge(base: dict, override: dict | None) -> dict:

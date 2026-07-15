@@ -1,4 +1,4 @@
-"""Build a fixed reaction-coordinate string for `fesflow umbrella` from CV-space waypoints.
+"""Build a fixed reaction-coordinate string for `fescout umbrella` from CV-space waypoints.
 
 The umbrella method does NOT optimize the path; the user defines it in CV space:
 

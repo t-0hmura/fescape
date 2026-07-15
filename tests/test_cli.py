@@ -1,14 +1,14 @@
 import yaml
 from click.testing import CliRunner
 
-from fesflow.cli import main
-from fesflow.config import load_config
+from fescout.cli import main
+from fescout.config import load_config
 
 
 def test_version():
     r = CliRunner().invoke(main, ["version"])
     assert r.exit_code == 0
-    assert "fesflow" in r.output
+    assert "fescout" in r.output
 
 
 def test_init_writes_template(tmp_path):
@@ -21,7 +21,7 @@ def test_init_writes_template(tmp_path):
 
 
 def test_template_is_valid_yaml():
-    from fesflow.cli import TEMPLATE
+    from fescout.cli import TEMPLATE
     doc = yaml.safe_load(TEMPLATE)
     # the template advertises every required key, so users can fill values in place
     for key in ("topology", "reactant", "product", "ml_region", "cvs"):
@@ -30,7 +30,7 @@ def test_template_is_valid_yaml():
 
 def test_template_loads_after_filling_ml_region(tmp_path):
     # the bare template has an empty ml_region; once filled it must pass load_config
-    from fesflow.cli import TEMPLATE
+    from fescout.cli import TEMPLATE
     doc = yaml.safe_load(TEMPLATE)
     doc["ml_region"] = [0, 1, 2]
     p = tmp_path / "system.yaml"

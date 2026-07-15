@@ -4,7 +4,7 @@ import pytest
 
 pytest.importorskip("swarmfes")
 
-from fesflow.rxnpath import build_fixed_string
+from fescout.rxnpath import build_fixed_string
 
 INF2 = np.array([np.inf, np.inf])
 
@@ -55,7 +55,7 @@ def test_build_fixed_string_periodic_shortest_path():
 
 def test_initial_string_from_structures(monkeypatch):
     from swarmfes.cv import CollectiveVariable, CVSet
-    import fesflow.rxnpath as rx
+    import fescout.rxnpath as rx
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="d")])
     # 3 structures with CV (the 0-1 distance) = 1.0, 2.0, 3.0
     coords = {"R": np.array([[0, 0, 0], [1.0, 0, 0]]),

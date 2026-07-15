@@ -20,8 +20,8 @@ def run_minimize(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Path:
     box = input_box(inp)
     if box is None:
         raise ValueError(
-            f"{endpoint} input {coords} has no periodic box; fesflow runs PME and requires an MD-ready "
-            "(solvated, boxed) input. Build the box + AMBER parameters before running fesflow.")
+            f"{endpoint} input {coords} has no periodic box; fescout runs PME and requires an MD-ready "
+            "(solvated, boxed) input. Build the box + AMBER parameters before running fescout.")
     ctx, integ, plat = build_context(system, md, cfg["engine"]["platform"], cfg["engine"]["precision"])
     logger(f"[minimize {endpoint}] platform={plat}")
     set_positions(ctx, inp.positions, box)

@@ -1,8 +1,8 @@
 import pytest
 import yaml
 
-from fesflow.config import load_config
-from fesflow.defaults import deep_merge
+from fescout.config import load_config
+from fescout.defaults import deep_merge
 
 
 def _min_cfg(**extra):

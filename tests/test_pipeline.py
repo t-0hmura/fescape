@@ -5,11 +5,11 @@ machinery (which checks those files) drives skip/force/--from behaviour exactly 
 """
 import pytest
 
-from fesflow.pipeline import STAGES, status, run_pipeline, _stage_index
-from fesflow.stages.minimize import min_output
-from fesflow.stages.equilibrate import eq_output
-from fesflow.stages.release import release_output
-from fesflow.stages.swarm import swarm_output
+from fescout.pipeline import STAGES, status, run_pipeline, _stage_index
+from fescout.stages.minimize import min_output
+from fescout.stages.equilibrate import eq_output
+from fescout.stages.release import release_output
+from fescout.stages.swarm import swarm_output
 
 
 @pytest.fixture
@@ -34,14 +34,14 @@ def stubbed(monkeypatch, tmp_path):
         calls.append(("swarm", do_fes)); touch(swarm_output(wd))
 
     def fake_umbrella(cfg, wd, do_fes=True, logger=print):
-        from fesflow.stages.umbrella import umbrella_output
+        from fescout.stages.umbrella import umbrella_output
         calls.append(("umbrella", do_fes)); touch(umbrella_output(wd))
 
-    monkeypatch.setattr("fesflow.stages.minimize.run_minimize", fake_min)
-    monkeypatch.setattr("fesflow.stages.equilibrate.run_equilibrate", fake_eq)
-    monkeypatch.setattr("fesflow.stages.release.run_release", fake_rel)
-    monkeypatch.setattr("fesflow.stages.swarm.run_swarm", fake_swarm)
-    monkeypatch.setattr("fesflow.stages.umbrella.run_umbrella_method", fake_umbrella)
+    monkeypatch.setattr("fescout.stages.minimize.run_minimize", fake_min)
+    monkeypatch.setattr("fescout.stages.equilibrate.run_equilibrate", fake_eq)
+    monkeypatch.setattr("fescout.stages.release.run_release", fake_rel)
+    monkeypatch.setattr("fescout.stages.swarm.run_swarm", fake_swarm)
+    monkeypatch.setattr("fescout.stages.umbrella.run_umbrella_method", fake_umbrella)
     return calls, tmp_path
 
 
@@ -128,8 +128,8 @@ def test_no_fes_flag_propagates(stubbed):
 
 
 def test_umbrella_pipeline_runs_mm_prep_then_umbrella(stubbed):
-    from fesflow.pipeline import run_umbrella_pipeline
-    from fesflow.stages.umbrella import umbrella_output
+    from fescout.pipeline import run_umbrella_pipeline
+    from fescout.stages.umbrella import umbrella_output
     calls, wd = stubbed
     st = run_umbrella_pipeline({}, wd, do_fes=True, logger=lambda *a: None)
     assert _stage_names(calls) == ["minimize", "equilibrate", "release", "umbrella"]
@@ -141,7 +141,7 @@ def test_umbrella_pipeline_runs_mm_prep_then_umbrella(stubbed):
 
 
 def test_umbrella_pipeline_force_reruns(stubbed):
-    from fesflow.pipeline import run_umbrella_pipeline
+    from fescout.pipeline import run_umbrella_pipeline
     calls, wd = stubbed
     run_umbrella_pipeline({}, wd, logger=lambda *a: None)
     calls.clear()

@@ -5,7 +5,7 @@ _box_from_vectors is pure numpy (no OpenMM import), so it runs on the CPU CI run
 import numpy as np
 import pytest
 
-from fesflow._omm import _box_from_vectors, input_box
+from fescout._omm import _box_from_vectors, input_box
 
 
 def test_orthorhombic_box():

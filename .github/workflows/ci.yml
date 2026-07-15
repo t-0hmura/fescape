@@ -9,11 +9,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      # fesflow's orchestration / config / box-math layer imports OpenMM, parmed and swarmfes lazily
+      # fescout's orchestration / config / box-math layer imports OpenMM, parmed and swarmfes lazily
       # (only inside the stage functions, which the tests stub out), so the suite runs on a CPU runner
-      # with no GPU/MD stack. Install fesflow itself WITHOUT deps (swarmfes is a private GPU package),
+      # with no GPU/MD stack. Install fescout itself WITHOUT deps (swarmfes is a private GPU package),
       # then add only the thin libraries the importable code path needs.
-      - name: Install (fesflow core, no MD/ML deps)
+      - name: Install (fescout core, no MD/ML deps)
         run: |
           python -m pip install --upgrade pip
           pip install --no-deps -e .

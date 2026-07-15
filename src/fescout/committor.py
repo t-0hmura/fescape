@@ -1,4 +1,4 @@
-"""Committor (pB) analysis for `fesflow ts`.
+"""Committor (pB) analysis for `fescout ts`.
 
 From a transition-state structure, shoot many short UNBIASED trajectories with fresh random
 Maxwell-Boltzmann velocities and classify each as reaching the reactant (R) or product (P) basin.

@@ -1,4 +1,4 @@
-# fesflow — design
+# FEScout — design
 
 An automated pipeline that takes **two MD-ready endpoint structures** (reactant & product) and produces a
 **reaction free-energy surface / PMF** via ML/MM swarm-string MD. It is the application layer over the
@@ -8,7 +8,7 @@ An automated pipeline that takes **two MD-ready endpoint structures** (reactant 
 
 Two structures that differ only in coordinates, both already **MD-ready**: H-added, in a **periodic
 solvent box**, with an AMBER topology (`prmtop`) built. Preprocessing (protonation, box, parameters,
-ligand FF) is the **user's responsibility** — fesflow does not build boxes or parameterize ligands.
+ligand FF) is the **user's responsibility** — fescout does not build boxes or parameterize ligands.
 
 Typically: one shared `prmtop` + two coordinate files (`reactant.rst7`, `product.rst7`), since the two
 end points share atoms and topology.
@@ -30,11 +30,11 @@ MM_PREP = ["minimize", "equilibrate", "release"]   # shared, idempotent
 The MM prep (pure OpenMM, no ML) is shared by three reaction free-energy **methods**, selected by command:
 
 ```
-fesflow string   -> d_swarm/      SMwST optimizes the path, then umbrella/MBAR (swarmfes). Optional
+fescout string   -> d_swarm/      SMwST optimizes the path, then umbrella/MBAR (swarmfes). Optional
                                    `intermediates:` give an initial path through several structures.
-fesflow umbrella -> d_umbrella/    umbrella/MBAR along a USER-FIXED reaction coordinate (reaction_path,
+fescout umbrella -> d_umbrella/    umbrella/MBAR along a USER-FIXED reaction coordinate (reaction_path,
                                    CV space). single segment = concerted, several = multi-step. No SMwST.
-fesflow ts       -> d_committor/   committor (pB): shoot unbiased trajectories from the extracted TS,
+fescout ts       -> d_committor/   committor (pB): shoot unbiased trajectories from the extracted TS,
                                    classify into the R/P basins. n_shot_points>1 -> committor distribution.
 ```
 
@@ -87,7 +87,7 @@ committor:
 hpc:   {site: pbs, ...}
 ```
 
-`engine`/`smwst`/`swarm`/`fes` blocks are passed straight to swarmfes. fesflow owns `md.*` (the MM prep),
+`engine`/`smwst`/`swarm`/`fes` blocks are passed straight to swarmfes. fescout owns `md.*` (the MM prep),
 `reaction_path`/`committor`/`intermediates`/`record_stride`, and the orchestration.
 
 ## Status

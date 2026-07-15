@@ -3,9 +3,9 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "fesflow"
+name = "fescout"
 version = "0.1.0"
-description = "Automated reaction free-energy pipeline: MD-ready endpoints -> MM minimize/equilibrate/release -> ML/MM swarm-string FES"
+description = "FEScout — Free Energy Surface Calculation via string Optimization, Umbrella sampling, and TS validation (ML/MM reaction FES from MD-ready endpoints)"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -18,7 +18,7 @@ classifiers = [
 ]
 
 # The MD/ML stack (OpenMM + swarmfes + parmed) comes from the swarmfes conda env (environment.yml).
-# fesflow's own hard deps are just the thin orchestration layer.
+# fescout's own hard deps are just the thin orchestration layer.
 dependencies = [
     "swarmfes",
     "numpy>=1.23",
@@ -31,7 +31,7 @@ dependencies = [
 dev = ["pytest>=7.0"]
 
 [project.scripts]
-fesflow = "fesflow.cli:main"
+fescout = "fescout.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

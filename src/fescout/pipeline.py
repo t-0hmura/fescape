@@ -94,7 +94,7 @@ def ensure_mm_prep(cfg: dict, workdir: Path, force: bool = False, logger=print) 
 
 def run_umbrella_pipeline(cfg: dict, workdir: Path, force: bool = False, do_fes: bool = True,
                           logger=print) -> Dict[str, bool]:
-    """`fesflow umbrella`: MM-prep (shared) then PMF along the user's fixed reaction coordinate."""
+    """`fescout umbrella`: MM-prep (shared) then PMF along the user's fixed reaction coordinate."""
     from .stages import umbrella
     wd = Path(workdir)
     wd.mkdir(parents=True, exist_ok=True)
