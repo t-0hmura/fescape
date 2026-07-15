@@ -30,6 +30,12 @@ MD_KW: Dict[str, Any] = {
     # equilibration positional-restraint selection: "solute_heavy" (all non-solvent heavy atoms;
     # "protein_heavy" is a kept alias for the same selection) or "none" (unrestrained equilibration).
     "restraint_mask": "solute_heavy",
+    # positional restraint (kcal/mol/Ang^2) holding the ML/reactive region at its input geometry through
+    # ALL of MM prep, so the MM force field cannot collapse a reactant's not-yet-formed bond. 0 = off.
+    "ml_restraint_k": 10.0,
+    # optional harmonic distance restraints during MM prep: [{atoms: [i, j], k: <kcal/mol/Ang^2>, r0: opt}]
+    # r0 defaults to each endpoint's own input distance (reactant holds its value, product holds its own).
+    "restraints": None,
 }
 
 # Passed verbatim to swarmfes (see swarmfes.defaults). fescout only sets sensible pipeline defaults.

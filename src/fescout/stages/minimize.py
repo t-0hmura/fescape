@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .._omm import make_system, build_context, set_positions, save_rst7, input_box, _omm
+import numpy as np
+
+from .._omm import (make_system, build_context, set_positions, save_rst7, input_box, _omm,
+                    add_ml_restraint, add_distance_restraints)
 
 
 def min_output(workdir: Path, endpoint: str) -> Path:
@@ -22,6 +25,12 @@ def run_minimize(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Path:
         raise ValueError(
             f"{endpoint} input {coords} has no periodic box; fescout runs PME and requires an MD-ready "
             "(solvated, boxed) input. Build the box + AMBER parameters before running fescout.")
+    # HOLD the reactive region (+ any user distance restraints) at the input geometry so minimization
+    # relaxes only the solvent/environment, not the (MM-unrepresentable) reactant/product bonding.
+    ref_ang = np.asarray(inp.positions.value_in_unit(unit.angstrom))
+    add_ml_restraint(system, ref_ang, [int(a) for a in cfg.get("ml_region", [])],
+                     float(md.get("ml_restraint_k", 10.0)))
+    add_distance_restraints(system, ref_ang, md.get("restraints"))
     ctx, integ, plat = build_context(system, md, cfg["engine"]["platform"], cfg["engine"]["precision"])
     logger(f"[minimize {endpoint}] platform={plat}")
     set_positions(ctx, inp.positions, box)

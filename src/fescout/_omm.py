@@ -81,6 +81,47 @@ def add_position_restraint(system, ref_positions_ang: np.ndarray, atom_indices: 
     return f
 
 
+def add_ml_restraint(system, ref_positions_ang: np.ndarray, ml_atoms: List[int], k_kcal: float):
+    """Constant positional restraint that HOLDS the reactive region (``ml_atoms``) at its input geometry
+    through the whole MM prep. The MM force field cannot represent a reactant's non-equilibrium bonding
+    (a not-yet-formed bond sits at the MM equilibrium length), so without this the reactive geometry
+    collapses toward the MM minimum during minimize/release; restraining it lets only the solvent relax.
+    Uses its own always-on ``kml`` global parameter (independent of the equilibration ``kpos`` ramp)."""
+    if k_kcal <= 0 or not ml_atoms:
+        return None
+    mm, app, unit = _omm()
+    f = mm.CustomExternalForce("0.5*kml*periodicdistance(x,y,z,x0,y0,z0)^2")
+    f.addGlobalParameter("kml", k_kcal * KPOS_KCALA2_TO_KJNM2)
+    for p in ("x0", "y0", "z0"):
+        f.addPerParticleParameter(p)
+    ref_nm = np.asarray(ref_positions_ang, float) * NM_PER_ANG
+    for i in ml_atoms:
+        f.addParticle(int(i), [float(ref_nm[i, 0]), float(ref_nm[i, 1]), float(ref_nm[i, 2])])
+    system.addForce(f)
+    return f
+
+
+def add_distance_restraints(system, ref_positions_ang: np.ndarray, restraints):
+    """Optional harmonic distance restraints during MM prep (hold a forming/breaking bond at a value).
+    Each entry: ``{atoms: [i, j], k: <kcal/mol/Ang^2>, r0: <Ang, optional>}``; when ``r0`` is omitted it
+    is taken from THIS endpoint's input geometry, so the reactant holds its distance and the product holds
+    its own — no per-endpoint editing needed."""
+    if not restraints:
+        return None
+    mm, app, unit = _omm()
+    ref = np.asarray(ref_positions_ang, float)
+    f = mm.CustomBondForce("0.5*k*(r-r0)^2")
+    f.addPerBondParameter("k")
+    f.addPerBondParameter("r0")
+    for rr in restraints:
+        i, j = int(rr["atoms"][0]), int(rr["atoms"][1])
+        r0_ang = float(rr["r0"]) if rr.get("r0") is not None else float(np.linalg.norm(ref[i] - ref[j]))
+        k_kjnm2 = float(rr.get("k", 20.0)) * KPOS_KCALA2_TO_KJNM2
+        f.addBond(i, j, [k_kjnm2, r0_ang * NM_PER_ANG])
+    system.addForce(f)
+    return f
+
+
 def build_context(system, md_cfg: dict, platform: str = "auto", precision: str = "fp64"):
     """Create a LangevinMiddle Context, trying CUDA->OpenCL->CPU (fallback wraps Context creation)."""
     mm, app, unit = _omm()

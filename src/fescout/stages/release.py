@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .._omm import make_system, build_context, set_positions, save_rst7, _omm
+import numpy as np
+
+from .._omm import (make_system, build_context, set_positions, save_rst7, _omm,
+                    add_ml_restraint, add_distance_restraints)
 from .equilibrate import eq_output
 
 
@@ -29,6 +32,12 @@ def run_release(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Path:
     system.addForce(mm.MonteCarloBarostat(md["pressure_bar"] * unit.bar,
                                           md["temperature_K"] * unit.kelvin, 25))
     inp = app.AmberInpcrdFile(str(src))
+    # hold the reactive region (+ any user distance restraints) so the unrestrained NPT relaxes only the
+    # solvent, not the reactive geometry (release was the main endpoint-drift source without this)
+    ref_ang = np.asarray(inp.positions.value_in_unit(unit.angstrom))
+    add_ml_restraint(system, ref_ang, [int(a) for a in cfg.get("ml_region", [])],
+                     float(md.get("ml_restraint_k", 10.0)))
+    add_distance_restraints(system, ref_ang, md.get("restraints"))
     md_dt = dict(md); md_dt["timestep_fs"] = dt
     ctx, integ, plat = build_context(system, md_dt, cfg["engine"]["platform"], cfg["engine"]["precision"])
     logger(f"[release {endpoint}] platform={plat}, {rel['ps']} ps unrestrained NPT")

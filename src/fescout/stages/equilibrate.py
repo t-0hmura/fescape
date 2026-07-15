@@ -7,7 +7,8 @@ from pathlib import Path
 import numpy as np
 
 from .._omm import (make_system, build_context, set_positions, save_rst7, input_box,
-                    add_position_restraint, solute_heavy_indices, _omm, KPOS_KCALA2_TO_KJNM2)
+                    add_position_restraint, add_ml_restraint, add_distance_restraints,
+                    solute_heavy_indices, _omm, KPOS_KCALA2_TO_KJNM2)
 from .minimize import min_output
 
 
@@ -48,9 +49,13 @@ def run_equilibrate(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Pa
     # --- NVT heat: constant volume (no barostat) under the stiffest restraint, so the box does NOT move
     # while velocities are randomized from cold — that is what "NVT heat" means; a barostat here would
     # already be doing NPT. ---
+    ml_atoms = [int(a) for a in cfg.get("ml_region", [])]
+    k_ml = float(md.get("ml_restraint_k", 10.0))
     prm, system = make_system(cfg["topology"], md)
     heavy = _restrained_atoms(md, prm.topology)
     add_position_restraint(system, ref_ang, heavy)  # 0 atoms => an unrestrained ("none") equilibration
+    add_ml_restraint(system, ref_ang, ml_atoms, k_ml)          # hold the reactive geometry throughout
+    add_distance_restraints(system, ref_ang, md.get("restraints"))
     ctx, integ, plat = build_context(system, md_dt, plat_name, prec)
     logger(f"[equilibrate {endpoint}] platform={plat}, {len(heavy)} restrained heavy atoms; NVT heat")
     set_positions(ctx, inp.positions, box)
@@ -63,6 +68,8 @@ def run_equilibrate(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Pa
     # --- NPT restraint ramp: barostat on, descending restraint weights; the box now relaxes to 1 bar. ---
     _prm2, system2 = make_system(cfg["topology"], md)
     add_position_restraint(system2, ref_ang, heavy)
+    add_ml_restraint(system2, ref_ang, ml_atoms, k_ml)
+    add_distance_restraints(system2, ref_ang, md.get("restraints"))
     system2.addForce(mm.MonteCarloBarostat(md["pressure_bar"] * unit.bar,
                                            md["temperature_K"] * unit.kelvin, 25))
     ctx2, integ2, _ = build_context(system2, md_dt, plat_name, prec)

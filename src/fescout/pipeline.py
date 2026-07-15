@@ -81,7 +81,9 @@ def _expected_fp(cfg: dict, workdir: Path, stage: str, man: dict) -> str:
     md = cfg.get("md") or {}
     eng = cfg.get("engine") or {}
     common_md = {k: md.get(k) for k in ("temperature_K", "pressure_bar", "friction_per_ps",
-                                        "nonbonded_cutoff_nm", "constraints", "restraint_mask")}
+                                        "nonbonded_cutoff_nm", "constraints", "restraint_mask",
+                                        "ml_restraint_k", "restraints")}
+    common_md["ml_region"] = cfg.get("ml_region")   # the ML-restraint set is part of the MM-prep identity
     common_eng = {k: eng.get(k) for k in ("platform", "precision")}
     up = _UPSTREAM.get(stage)
     parts: dict = {"stage": stage, "up": man.get(up, "") if up else ""}
