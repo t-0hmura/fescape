@@ -88,6 +88,8 @@ downstream — including the other FES method and the committor, which share the
 | `cvs` | collective variables (`distance` / `distance_difference` / `torsion`) |
 | `restraint_force_k` | CV restraint force constant (kcal/mol per CV-unit²) |
 | `md.*` | MM prep — `minimize` / `equilibrate` (NVT→NPT descending restraints) / `release` |
+| `md.ml_restraint_k` | positional restraint (kcal/mol/Å², default 10) holding the reactive region at its input geometry through **all** of MM prep, so pure-MM prep cannot collapse a not-yet-formed bond; `0` disables |
+| `md.restraints` | optional distance restraints during MM prep — `[{atoms: [i,j], k, r0?}]`; `r0` defaults to each endpoint's own input distance |
 | `engine` | `mlip: mace\|uma`, `ml_model`, `precision` (fp64 recommended), `platform`, `temperature_K` |
 | `smwst` / `swarm` / `fes` | string-method / swarm / umbrella-MBAR sampling parameters |
 | `reaction_path.segments` | `umbrella`: fixed CV-space path (`from_cv`/`to_cv`/`n_windows`) |
