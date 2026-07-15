@@ -58,6 +58,7 @@ def run_equilibrate(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Pa
     ctx.setVelocitiesToTemperature(md["temperature_K"] * unit.kelvin, 20240601)
     integ.step(_ps_to_steps(eq["nvt_ps"], dt))
     heated = ctx.getState(getPositions=True, getVelocities=True)
+    del ctx, integ  # free the NVT context/GPU memory before building the NPT one (the State is independent)
 
     # --- NPT restraint ramp: barostat on, descending restraint weights; the box now relaxes to 1 bar. ---
     _prm2, system2 = make_system(cfg["topology"], md)

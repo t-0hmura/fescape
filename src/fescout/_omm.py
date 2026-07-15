@@ -68,7 +68,9 @@ def add_position_restraint(system, ref_positions_ang: np.ndarray, atom_indices: 
     """Harmonic tether of `atom_indices` to ref positions. The global parameter 'kpos' is in OpenMM
     units (kJ/mol/nm^2); callers convert from kcal/mol/Ang^2 via KPOS_KCALA2_TO_KJNM2 before setting it."""
     mm, app, unit = _omm()
-    f = mm.CustomExternalForce("0.5*kpos*((x-x0)^2+(y-y0)^2+(z-z0)^2)")
+    # periodicdistance so a restrained atom that crosses a periodic-image boundary in the NPT box is not
+    # evaluated as ~one box length away (a huge spurious force); a plain (x-x0)^2 would do exactly that.
+    f = mm.CustomExternalForce("0.5*kpos*periodicdistance(x,y,z,x0,y0,z0)^2")
     f.addGlobalParameter("kpos", 0.0)
     for p in ("x0", "y0", "z0"):
         f.addPerParticleParameter(p)

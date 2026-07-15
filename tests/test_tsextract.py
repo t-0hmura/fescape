@@ -6,7 +6,7 @@ multi-TS path for a freely optimized `string`.
 import numpy as np
 import pytest
 
-from fescout.tsextract import _segment_barriers, _reactant_side_basin, _peak_barriers
+from fescout.tsextract import _segment_barriers, _reactant_side_basin, _peak_barriers, _read_frames
 
 
 def _grid(n=101):
@@ -47,6 +47,26 @@ def test_peak_barriers_single_and_double():
     assert len(two) == 2
     assert two[0]["s_peak"] == pytest.approx(0.3, abs=0.02)
     assert two[1]["s_peak"] == pytest.approx(0.7, abs=0.02)
+
+
+def test_read_frames_reads_only_requested(tmp_path):
+    pytest.importorskip("scipy")
+    from scipy.io import netcdf_file
+    nc = tmp_path / "t.nc"
+    nframes, natoms = 5, 3
+    coords = np.arange(nframes * natoms * 3, dtype="float32").reshape(nframes, natoms, 3)
+    cl = np.arange(nframes * 3, dtype="float32").reshape(nframes, 3) + 10.0
+    f = netcdf_file(str(nc), "w")
+    f.createDimension("frame", None); f.createDimension("atom", natoms); f.createDimension("spatial", 3)
+    f.createVariable("coordinates", "f", ("frame", "atom", "spatial"))[:] = coords
+    f.createVariable("cell_lengths", "f", ("frame", "spatial"))[:] = cl
+    f.createVariable("cell_angles", "f", ("frame", "spatial"))[:] = np.full((nframes, 3), 90.0, "float32")
+    f.close()
+    got, boxes = _read_frames(nc, [0, 3])                 # only frames 0 and 3
+    assert got.shape == (2, natoms, 3)
+    assert np.allclose(got[0], coords[0]) and np.allclose(got[1], coords[3])
+    assert boxes.shape == (2, 6)
+    assert np.allclose(boxes[1], [cl[3, 0], cl[3, 1], cl[3, 2], 90.0, 90.0, 90.0])
 
 
 def test_peak_barriers_monotonic_falls_back_to_global_max():

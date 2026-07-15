@@ -102,6 +102,32 @@ def _peak_barriers(F: np.ndarray, s_grid: np.ndarray, prominence: Optional[float
     return out
 
 
+def _read_frames(nc_path, indices: List[int]):
+    """Read ONLY the requested frames' coordinates (+ box) from an AMBER NetCDF trajectory, without
+    materializing the whole (n_frames, n_atoms, 3) array in RAM. Returns (coords[len(idx)], boxes|None).
+
+    Uses scipy's memory-mapped NetCDF-3 reader (AMBER trajectories are classic NetCDF-3), so a large
+    recording of a big solvated box no longer risks OOM at TS extraction — only a handful of frames load."""
+    import warnings
+    from scipy.io import netcdf_file
+    f = netcdf_file(str(nc_path), "r", mmap=True)
+    try:
+        cvar = f.variables["coordinates"]
+        coords = np.array([np.array(cvar[i], dtype=float) for i in indices])  # copies just these frames
+        boxes = None
+        if "cell_lengths" in f.variables and "cell_angles" in f.variables:
+            cl, ca = f.variables["cell_lengths"], f.variables["cell_angles"]
+            boxes = np.array([[*np.array(cl[i], float), *np.array(ca[i], float)] for i in indices])
+            del cl, ca
+        del cvar
+        return coords, boxes
+    finally:
+        # data is already copied out; silence scipy's conservative "arrays still referring to mmap" warning
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            f.close()
+
+
 def _clear_old_ts(out: Path) -> None:
     """Remove any TS files from a previous run so a single->multi (or multi->single) rerun cannot leave
     a stale ``ts.rst7`` that masks the newly written ``ts_*.rst7`` (and vice versa)."""
@@ -118,7 +144,6 @@ def select_shooting_points(method_dir, prefix: str, cvset, n_points: int,
     the global PMF maximum. Reads the method's recording (``<prefix>.nc`` + ``.npz``), projects every
     recorded frame onto s, and returns up to ``n_points`` frames within ``tol`` of ``barrier_s`` (falling
     back to the closest frames if none are within tol)."""
-    from parmed.amber import NetCDFTraj
     from swarmfes.fes import path_cv, auto_lambda
     from swarmfes.string import String
 
@@ -138,11 +163,9 @@ def select_shooting_points(method_dir, prefix: str, cvset, n_points: int,
     near = np.where(dist <= tol)[0]
     if near.size == 0:
         near = np.argsort(dist)[:n_points]
-    pick = near[np.linspace(0, near.size - 1, min(n_points, near.size)).astype(int)]
-    traj = NetCDFTraj.open_old(str(nc))
-    coords = np.asarray(traj.coordinates)
-    traj.close()
-    return [coords[i] for i in pick]
+    pick = [int(i) for i in near[np.linspace(0, near.size - 1, min(n_points, near.size)).astype(int)]]
+    frames, _ = _read_frames(nc, pick)                         # read only the selected frames
+    return [frames[i] for i in range(len(pick))]
 
 
 def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str, outdir,
@@ -152,7 +175,6 @@ def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str
     ``segment_bounds`` (umbrella) splits the PMF by the user's CV-segments; without it (string) the
     barriers are the PMF's prominence-filtered local maxima. Each TS records its own ``barrier_s``."""
     import parmed
-    from parmed.amber import NetCDFTraj
 
     out = Path(outdir)
     # Clear any prior run's TS files FIRST — even if this rerun extracts nothing (record_stride=0 or no
@@ -179,21 +201,20 @@ def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str
         logger("[ts] no PMF barrier found; no TS structure extracted")
         return []
 
-    traj = NetCDFTraj.open_old(rec_summary["nc"])
-    coords = np.asarray(traj.coordinates)                      # (n_frames, n_atoms, 3)
-    boxes = np.asarray(traj.box) if traj.box is not None else None
-    traj.close()
+    # frame index nearest each barrier's s, then read ONLY those frames from disk (not the whole traj)
+    picks = [int(np.argmin(np.abs(s_frames - bar["s_peak"]))) for bar in barriers]
+    coords, boxes = _read_frames(rec_summary["nc"], picks)
 
     multi = len(barriers) > 1
     results: List[dict] = []
     meta: dict = {}
     for si, bar in enumerate(barriers):
         star = bar["s_peak"]
-        idx = int(np.argmin(np.abs(s_frames - star)))
+        idx = picks[si]
         st = parmed.load_file(topology)
-        st.coordinates = coords[idx]
+        st.coordinates = coords[si]
         if boxes is not None:
-            st.box = boxes[idx]
+            st.box = boxes[si]
         name = f"ts_{si + 1}.rst7" if multi else "ts.rst7"
         path = out / name
         tmp = str(path) + ".tmp"
