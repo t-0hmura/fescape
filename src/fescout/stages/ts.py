@@ -13,6 +13,7 @@ import numpy as np
 
 from ..committor import shoot_committor, committor_distribution
 from ..tsextract import select_shooting_points, load_ts_meta
+from ..render import atomic_write_text
 
 
 def _json_safe(obj):
@@ -80,7 +81,7 @@ def run_committor_stage(cfg: dict, workdir: Path, logger=print) -> Path:
         if n_points > 1:
             prefix = "umbrella" if method_dir.name == "d_umbrella" else "string"
             # shoot THIS TS's barrier, not the global PMF maximum (a multi-step run has several)
-            barrier_s = load_ts_meta(method_dir).get(ts_path.name, {}).get("barrier_s")
+            barrier_s = load_ts_meta(method_dir, logger=logger).get(ts_path.name, {}).get("barrier_s")
             points = select_shooting_points(method_dir, prefix, cvset, n_points, barrier_s=barrier_s)
         if points:
             logger(f"[ts] committor distribution from {len(points)} near-barrier frames ({ts_path.name})")
@@ -95,7 +96,6 @@ def run_committor_stage(cfg: dict, workdir: Path, logger=print) -> Path:
         res["ts"] = str(ts_path)
         results.append(res)
 
-    with open(out / "committor.json", "w") as fh:
-        json.dump({"committor": _json_safe(results)}, fh, indent=2)
+    atomic_write_text(out / "committor.json", json.dumps({"committor": _json_safe(results)}, indent=2))
     logger(f"[ts] committor -> {committor_output(workdir)}")
     return committor_output(workdir)

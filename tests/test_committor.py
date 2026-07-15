@@ -35,6 +35,20 @@ def test_shoot_committor_rejects_nonpositive_check_every():
                         logger=lambda *_: None)
 
 
+def test_shoot_committor_rejects_overlapping_basins():
+    pytest.importorskip("swarmfes")
+    from swarmfes.cv import CollectiveVariable, CVSet
+    from swarmfes.engines.mock import MockEngine, double_well
+    from fescout.committor import shoot_committor
+    cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
+    eng = MockEngine(cvset, potential=double_well(4.0), z0=np.array([0.0]), dt=5e-3)
+    bR = {"cv": "x", "op": "<", "val": 0.5}     # overlap with bP on (-0.5, 0.5)
+    bP = {"cv": "x", "op": ">", "val": -0.5}
+    with pytest.raises(ValueError):
+        shoot_committor(eng, cvset, np.array([0.0]), bR, bP, n_shots=2, max_steps=50, check_every=5,
+                        logger=lambda *_: None)
+
+
 def test_shoot_commits_to_starting_basin():
     pytest.importorskip("swarmfes")
     from swarmfes.cv import CollectiveVariable, CVSet

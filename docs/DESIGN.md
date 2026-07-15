@@ -63,7 +63,7 @@ cvs: [ ... ]                # swarmfes CV specs (distance / distance_difference 
 restraint_force_k: 60.0     # swarm CV restraint
 md:
   minimize:    {steps: 5000}
-  equilibrate: {restraint_weights: [10,10,5,2,1,0.5,0.2,0.1], per_stage_ps: 50, nvt_ps: 50}
+  equilibrate: {restraint_weights: [10,10,5,2,1,0.5,0.2,0.1], per_stage_ps: 25, nvt_ps: 50}
   release:     {ps: 200}    # restraint-free MD to relax
 engine: {mlip: mace, ml_model: mace-off23-small, precision: fp64, platform: auto, timestep_fs: 1.0, temperature_K: 300}
 smwst: {n_images: 16, n_iterations: 60}      # string method only
@@ -84,7 +84,6 @@ committor:
   basin_P: {cv: cv0, op: '>', val: 2.5}
   n_shots: 100
   n_shot_points: 1            # >1 -> committor distribution over near-barrier frames
-hpc:   {site: pbs, ...}
 ```
 
 `engine`/`smwst`/`swarm`/`fes` blocks are passed straight to swarmfes. fescout owns `md.*` (the MM prep),

@@ -33,7 +33,7 @@ def run_umbrella_method(cfg: dict, workdir: Path, do_fes: bool = True, logger=pr
 
     cvset = build_cvset(cfg["cvs"])
     ml_atoms = [int(a) for a in cfg["ml_region"]]
-    k = float(cfg.get("restraint_force_k", 60.0))
+    k = float(cfg["restraint_force_k"])
     react = read_positions_ang(rel_r, cfg["topology"])
     prod = read_positions_ang(rel_p, cfg["topology"])
     z0, z1 = cvset.value(react), cvset.value(prod)

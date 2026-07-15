@@ -28,8 +28,11 @@ def make_system(prmtop: str, md_cfg: dict):
     """Build the MM System (PME) from an AMBER prmtop. Callers add restraint/barostat forces as needed."""
     mm, app, unit = _omm()
     prm = app.AmberPrmtopFile(prmtop)
-    constraints = {"HBonds": app.HBonds, "AllBonds": app.AllBonds,
-                   None: None, "None": None}.get(md_cfg.get("constraints", "HBonds"), app.HBonds)
+    cmap = {"HBonds": app.HBonds, "AllBonds": app.AllBonds, None: None, "None": None}
+    ckey = md_cfg.get("constraints", "HBonds")
+    if ckey not in cmap:
+        raise ValueError(f"unknown md.constraints {ckey!r}; use 'HBonds', 'AllBonds', or 'None'")
+    constraints = cmap[ckey]
     system = prm.createSystem(nonbondedMethod=app.PME,
                               nonbondedCutoff=md_cfg["nonbonded_cutoff_nm"] * unit.nanometer,
                               constraints=constraints, rigidWater=True)
@@ -62,7 +65,8 @@ def solute_heavy_indices(topology) -> List[int]:
 
 
 def add_position_restraint(system, ref_positions_ang: np.ndarray, atom_indices: List[int]):
-    """Harmonic tether of `atom_indices` to ref positions; global parameter 'kpos' (kcal/mol/Ang^2)."""
+    """Harmonic tether of `atom_indices` to ref positions. The global parameter 'kpos' is in OpenMM
+    units (kJ/mol/nm^2); callers convert from kcal/mol/Ang^2 via KPOS_KCALA2_TO_KJNM2 before setting it."""
     mm, app, unit = _omm()
     f = mm.CustomExternalForce("0.5*kpos*((x-x0)^2+(y-y0)^2+(z-z0)^2)")
     f.addGlobalParameter("kpos", 0.0)
@@ -78,6 +82,8 @@ def add_position_restraint(system, ref_positions_ang: np.ndarray, atom_indices: 
 def build_context(system, md_cfg: dict, platform: str = "auto", precision: str = "fp64"):
     """Create a LangevinMiddle Context, trying CUDA->OpenCL->CPU (fallback wraps Context creation)."""
     mm, app, unit = _omm()
+    if precision not in ("fp64", "fp32", "mixed"):
+        raise ValueError(f"unknown engine.precision {precision!r}; use 'fp64', 'fp32', or 'mixed'")
     prec = "double" if precision == "fp64" else "mixed"
     candidates = ["CUDA", "OpenCL", "CPU"] if platform == "auto" else [platform]
     props_for = {"CUDA": {"CudaPrecision": prec}, "OpenCL": {"OpenCLPrecision": prec}}

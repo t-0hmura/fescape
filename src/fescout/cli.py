@@ -67,7 +67,8 @@ def init(out: str, force: bool) -> None:
     """Write a template system.yaml."""
     if Path(out).exists() and not force:
         raise click.ClickException(f"{out} already exists; pass --force to overwrite")
-    Path(out).write_text(TEMPLATE)
+    from .render import atomic_write_text
+    atomic_write_text(out, TEMPLATE)
     click.echo(f"wrote template -> {out}")
 
 

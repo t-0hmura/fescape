@@ -47,15 +47,24 @@ def run_production_fes(cfg: dict, outdir, cvset, string, engine, init_states,
     result["recording"] = rec_summary
 
     fes_result = fesmod.fes_mbar(samples, string.images, wf, cvset, fes_kw=cfg["fes"])
-    # An all-NaN PMF means MBAR failed (e.g. insufficient window overlap). Do NOT save results / the
-    # stage sentinel — otherwise the failure is logged as a `nan` barrier and the next run skips the
-    # stage as "complete" instead of surfacing the MBAR failure.
-    if not np.any(np.isfinite(np.asarray(fes_result["F_s"], float))):
+    # MBAR failure guards (do NOT save results/the stage sentinel, else the failure is logged as a
+    # bogus barrier and the next run skips the stage as "complete"). NaN in EDGE bins is normal (empty
+    # histogram bins), so only an all-NaN PMF or any infinite value counts as failure.
+    Fs = np.asarray(fes_result["F_s"], float)
+    if np.any(np.isinf(Fs)):
+        raise RuntimeError(f"[{label}] MBAR PMF contains infinite values (MBAR did not converge); "
+                           "not saving results. Improve window overlap / sampling.")
+    if not np.any(np.isfinite(Fs)):
         raise RuntimeError(
             f"[{label}] MBAR PMF is entirely non-finite (window overlap/sampling insufficient); "
             "not saving results. Increase window overlap, window_steps, or the number of windows.")
     result["fes"] = fes_result
-    barrier = float(np.nanmax(fes_result["F_s"]) - np.nanmin(fes_result["F_s"]))
+    # Forward activation barrier = global maximum minus the REACTANT-SIDE basin (lowest point up to the
+    # peak), not the full PMF range — the latter over-counts when the product basin is lower than the
+    # reactant. (Per-step barriers are computed the same way in tsextract.)
+    i_peak = int(np.nanargmax(Fs))
+    reactant_basin = float(np.nanmin(Fs[:i_peak + 1])) if i_peak > 0 else float(Fs[i_peak])
+    barrier = float(Fs[i_peak] - reactant_basin)
     result["barrier_kcal"] = barrier
     logger(f"[{label}] PMF barrier = {barrier:.2f} kcal/mol")
 

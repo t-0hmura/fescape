@@ -23,6 +23,8 @@ from typing import List, Optional
 
 import numpy as np
 
+from .render import atomic_write_text
+
 _EPS = 1e-9
 TS_META = "ts_meta.json"
 
@@ -74,7 +76,7 @@ def _peak_barriers(F: np.ndarray, s_grid: np.ndarray, prominence: Optional[float
 
     Empty PMF bins (NaN) are dropped to a contiguous finite sub-grid before peak finding; the barrier's
     reactant-side basin is the peak's left base (scipy topographic prominence)."""
-    from scipy.signal import find_peaks, peak_prominences
+    from scipy.signal import find_peaks
 
     finite = np.isfinite(F)
     if not finite.any():
@@ -87,13 +89,17 @@ def _peak_barriers(F: np.ndarray, s_grid: np.ndarray, prominence: Optional[float
         prominence = max(0.5, 0.15 * span)                     # kcal/mol; ignore tiny MBAR ripples
     peaks, _ = find_peaks(Ff, prominence=prominence)
     if peaks.size == 0:
-        # monotonic PMF (or single boundary maximum): one barrier at the global max
-        gp = int(np.argmax(Ff))
-        basin = float(np.min(Ff[: gp + 1]))
-        return [{"s_peak": float(sf[gp]), "barrier_kcal": float(Ff[gp]) - basin}]
-    left_bases = peak_prominences(Ff, peaks)[1]
-    return [{"s_peak": float(sf[p]), "barrier_kcal": float(Ff[p] - Ff[lb])}
-            for p, lb in zip(peaks, left_bases)]
+        peaks = np.array([int(np.argmax(Ff))])                 # monotonic / single boundary maximum
+    # Each barrier is referenced to the basin IMMEDIATELY preceding it (the valley since the previous
+    # peak, or the reactant well for the first) — NOT scipy's topographic left base, which for the
+    # highest peak reaches all the way back to the global minimum and over-counts a later step.
+    out: List[dict] = []
+    prev = 0
+    for p in peaks:
+        basin = float(np.min(Ff[prev:p + 1]))
+        out.append({"s_peak": float(sf[p]), "barrier_kcal": float(Ff[p]) - basin})
+        prev = int(p)
+    return out
 
 
 def _clear_old_ts(out: Path) -> None:
@@ -148,6 +154,11 @@ def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str
     import parmed
     from parmed.amber import NetCDFTraj
 
+    out = Path(outdir)
+    # Clear any prior run's TS files FIRST — even if this rerun extracts nothing (record_stride=0 or no
+    # barrier), the committor must not silently validate a stale TS from an earlier generation.
+    _clear_old_ts(out)
+
     if not rec_summary or not rec_summary.get("nc"):
         logger("[ts] no recorded trajectory (record_stride=0?); cannot extract a TS structure")
         return []
@@ -167,9 +178,6 @@ def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str
     if not barriers:
         logger("[ts] no PMF barrier found; no TS structure extracted")
         return []
-
-    out = Path(outdir)
-    _clear_old_ts(out)                                         # never let a prior run's TS files linger
 
     traj = NetCDFTraj.open_old(rec_summary["nc"])
     coords = np.asarray(traj.coordinates)                      # (n_frames, n_atoms, 3)
@@ -197,17 +205,20 @@ def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str
         meta[name] = {"barrier_s": star, "barrier_kcal": float(bar["barrier_kcal"]), "segment": si + 1}
         logger(f"[ts] barrier {si + 1}: s={star:.3f} ({bar['barrier_kcal']:.2f} kcal/mol) -> "
                f"frame {idx} (s={s_frames[idx]:.3f}) -> {path}")
-    (out / TS_META).write_text(json.dumps(meta, indent=2))
+    atomic_write_text(out / TS_META, json.dumps(meta, indent=2))
     return results
 
 
-def load_ts_meta(method_dir) -> dict:
+def load_ts_meta(method_dir, logger=print) -> dict:
     """Per-TS metadata written by ``extract_ts`` ({filename: {barrier_s, barrier_kcal, segment}}); {} if
-    absent (e.g. an older run) — callers then fall back to the global barrier."""
+    absent (e.g. an older run) — callers then fall back to the global barrier. A CORRUPT metadata file is
+    NOT swallowed silently (that would downgrade multi-step shooting to the global barrier without notice):
+    it is logged so the fallback is visible."""
     p = Path(method_dir) / TS_META
     if not p.exists():
         return {}
     try:
         return json.loads(p.read_text())
-    except Exception:
+    except (json.JSONDecodeError, OSError) as exc:
+        logger(f"[ts] WARNING: unreadable {p} ({exc}); falling back to the global barrier for shooting")
         return {}

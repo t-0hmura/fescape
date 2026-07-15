@@ -54,9 +54,13 @@ def shoot_committor(engine, cvset, positions_ang, basin_R, basin_P, n_shots: int
             engine.run(chunk)
             steps += chunk
             z = engine.cv()
-            if in_basin(z, basin_P, cv_names):
+            in_P, in_R = in_basin(z, basin_P, cv_names), in_basin(z, basin_R, cv_names)
+            if in_P and in_R:  # ambiguous: overlapping basin definitions would silently bias pB
+                raise ValueError(f"committor basin_R and basin_P both match at CV {np.asarray(z)}; "
+                                 "the basins overlap — make basin_R and basin_P disjoint.")
+            if in_P:
                 outcome = "P"; break
-            if in_basin(z, basin_R, cv_names):
+            if in_R:
                 outcome = "R"; break
         outcomes.append(outcome)
         n_P += outcome == "P"; n_R += outcome == "R"; n_U += outcome == "U"

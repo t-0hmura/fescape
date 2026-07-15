@@ -7,7 +7,8 @@ from typing import Any, Dict
 
 import yaml
 
-from .defaults import (MD_KW, ENGINE_KW, SMWST_KW, SWARM_KW, FES_KW, COMMITTOR_KW, deep_merge)
+from .defaults import (MD_KW, ENGINE_KW, SMWST_KW, SWARM_KW, FES_KW, COMMITTOR_KW,
+                       RESTRAINT_FORCE_K, deep_merge)
 
 
 def load_config(path: str) -> Dict[str, Any]:
@@ -25,6 +26,7 @@ def load_config(path: str) -> Dict[str, Any]:
     cfg["swarm"] = deep_merge(SWARM_KW, cfg.get("swarm"))
     cfg["fes"] = deep_merge(FES_KW, raw_fes)
     cfg["committor"] = deep_merge(COMMITTOR_KW, cfg.get("committor"))
+    cfg["restraint_force_k"] = float(cfg.get("restraint_force_k", RESTRAINT_FORCE_K))
     # MBAR must analyze at the SAME temperature production sampled at. The engine (sampling) temperature
     # is the single source of truth; propagate it to the fes/MBAR block unless the user set it explicitly.
     engine_temp = cfg["engine"]["temperature_K"]

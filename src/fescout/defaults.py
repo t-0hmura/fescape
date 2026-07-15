@@ -8,6 +8,9 @@ from __future__ import annotations
 import copy
 from typing import Any, Dict
 
+# Swarm/umbrella CV restraint force constant (kcal/mol per CV-unit^2); single-sourced here.
+RESTRAINT_FORCE_K: float = 60.0
+
 # MM endpoint-prep stages (OpenMM, full periodic PME box, nothing frozen).
 MD_KW: Dict[str, Any] = {
     "minimize": {"steps": 5000},

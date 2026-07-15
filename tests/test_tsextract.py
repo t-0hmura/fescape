@@ -55,3 +55,16 @@ def test_peak_barriers_monotonic_falls_back_to_global_max():
     F = 5.0 * s                                          # monotonic ramp, max at the right boundary
     bars = _peak_barriers(F, s)
     assert len(bars) == 1 and bars[0]["s_peak"] == pytest.approx(1.0, abs=0.02)
+
+
+def test_peak_barriers_step2_referenced_to_intermediate_not_reactant():
+    # R=0, TS1=5, intermediate=2, TS2=8, P=1. The HIGHEST peak (TS2) must be referenced to the
+    # intermediate valley (barrier 6), NOT to the reactant (which scipy's topographic left base would
+    # give as 8).
+    pytest.importorskip("scipy")
+    s = _grid()
+    F = np.interp(s, [0.0, 0.3, 0.5, 0.7, 1.0], [0.0, 5.0, 2.0, 8.0, 1.0])
+    bars = _peak_barriers(F, s)
+    assert len(bars) == 2
+    assert bars[0]["barrier_kcal"] == pytest.approx(5.0, abs=0.2)   # TS1 - reactant
+    assert bars[1]["barrier_kcal"] == pytest.approx(6.0, abs=0.2)   # TS2 - intermediate (NOT - reactant)
