@@ -7,6 +7,7 @@ the fallback wrapping Context creation (the old-driver PTX error fires there).
 """
 from __future__ import annotations
 
+import os
 from typing import List, Optional
 
 import numpy as np
@@ -125,4 +126,8 @@ def save_rst7(context, prmtop: str, out_path: str) -> None:
     s = parmed.load_file(prmtop)
     s.coordinates = np.asarray(pos)
     s.box = _box_from_vectors(np.asarray(bv))
-    s.save(out_path, overwrite=True)
+    # atomic: write a temp then rename, so an interrupt (SIGINT) can never leave a half-written rst7
+    # that the existence-only stage sentinel would accept as complete.
+    tmp = f"{out_path}.tmp"
+    s.save(tmp, format="rst7", overwrite=True)
+    os.replace(tmp, out_path)

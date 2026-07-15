@@ -19,6 +19,16 @@ def _ps_to_steps(ps: float, dt_fs: float) -> int:
     return max(1, int(round(ps * 1000.0 / dt_fs)))
 
 
+def _restrained_atoms(md: dict, topology):
+    """Atom indices for the equilibration positional restraint, per ``md.restraint_mask``."""
+    mask = md.get("restraint_mask", "solute_heavy")
+    if mask in ("solute_heavy", "protein_heavy"):   # "protein_heavy" kept as an alias for back-compat
+        return solute_heavy_indices(topology)
+    if mask in ("none", "None", None):
+        return []
+    raise ValueError(f"unknown md.restraint_mask {mask!r}; use 'solute_heavy' or 'none'")
+
+
 def run_equilibrate(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Path:
     mm, app, unit = _omm()
     md = cfg["md"]
@@ -39,8 +49,8 @@ def run_equilibrate(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Pa
     # while velocities are randomized from cold — that is what "NVT heat" means; a barostat here would
     # already be doing NPT. ---
     prm, system = make_system(cfg["topology"], md)
-    heavy = solute_heavy_indices(prm.topology)
-    add_position_restraint(system, ref_ang, heavy)
+    heavy = _restrained_atoms(md, prm.topology)
+    add_position_restraint(system, ref_ang, heavy)  # 0 atoms => an unrestrained ("none") equilibration
     ctx, integ, plat = build_context(system, md_dt, plat_name, prec)
     logger(f"[equilibrate {endpoint}] platform={plat}, {len(heavy)} restrained heavy atoms; NVT heat")
     set_positions(ctx, inp.positions, box)

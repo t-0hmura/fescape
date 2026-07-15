@@ -1,16 +1,30 @@
-"""Extract the transition-state structure(s) from a recorded production run at the PMF barrier.
+"""Extract the transition-state structure(s) from a recorded production run at the PMF barrier(s).
 
 Given the recorded trajectory (energy/CV in the .npz, coordinates in the .nc) and the MBAR PMF, project
-every recorded frame onto the path coordinate s, find the PMF maximum (per segment for a multi-step
-reaction), and write the recorded frame closest to that barrier as an MD-ready ``ts.rst7`` (or
-``ts_1.rst7``, ``ts_2.rst7`` … for multi-step). These structures seed the committor analysis.
+every recorded frame onto the path coordinate s, find the PMF barrier(s), and write the recorded frame
+closest to each barrier as an MD-ready ``ts.rst7`` (or ``ts_1.rst7``, ``ts_2.rst7`` … for a multi-step
+reaction). These structures seed the committor analysis.
+
+Two ways to split a multi-step PMF into per-step barriers:
+  * ``umbrella`` supplies ``segment_bounds`` (the explicit CV-space segments the user defined) — each
+    segment yields one barrier/TS.
+  * ``string`` optimizes the path freely, so the images no longer map to input segments; instead the
+    barriers are found as the local maxima of the PMF (prominence-filtered).
+In both cases each barrier's activation is measured from ITS OWN reactant-side basin (for a step-2
+barrier that is the intermediate, not the overall reactant), and each TS records the ``barrier_s`` it
+sits at so the committor stage shoots that TS's barrier — not the global one.
 """
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 from typing import List, Optional
 
 import numpy as np
+
+_EPS = 1e-9
+TS_META = "ts_meta.json"
 
 
 def frame_s(rec_summary: dict, fes_result: dict, string, cvset) -> np.ndarray:
@@ -22,12 +36,81 @@ def frame_s(rec_summary: dict, fes_result: dict, string, cvset) -> np.ndarray:
     return np.asarray(s_frames, float)
 
 
-def select_shooting_points(method_dir, prefix: str, cvset, n_points: int,
-                           tol: float = 0.05) -> List[np.ndarray]:
-    """Recorded frames near the PMF barrier, as committor shooting points (coords (n_atoms,3), Angstrom).
+def _reactant_side_basin(F: np.ndarray, s_grid: np.ndarray, region_mask: np.ndarray,
+                         s_peak: float) -> float:
+    """Lowest PMF value on the reactant side (s <= s_peak) of a barrier's region.
 
-    Reads the method's recording (``<prefix>.nc`` + ``.npz``), its saved string and PMF, projects every
-    recorded frame onto s, and returns up to ``n_points`` frames within ``tol`` of the barrier s (falling
+    The forward activation barrier is referenced to this basin — for a step-2 barrier that is the
+    intermediate, NOT the overall reactant/global minimum (which may be the lower product basin)."""
+    left = region_mask & (s_grid <= s_peak + _EPS)
+    Fleft = np.where(left, F, np.nan)
+    if np.all(np.isnan(Fleft)):                                # peak at the very start of the region
+        Fleft = np.where(region_mask, F, np.nan)
+    return float(np.nanmin(Fleft))
+
+
+def _segment_barriers(F: np.ndarray, s_grid: np.ndarray, M: int, bounds: List[int]) -> List[dict]:
+    """One barrier per user CV-segment. ``bounds[i]`` = index one past segment i's last image; the
+    shared intermediate is the previous segment's LAST image (index ``bounds[i-1] - 1``), so segment i
+    spans image indices ``[bounds[i-1]-1, bounds[i]-1]`` — contiguous, with no gap between segments."""
+    seg_starts = [0] + [b - 1 for b in bounds[:-1]]
+    barriers: List[dict] = []
+    for i0, i1 in zip(seg_starts, bounds):
+        s_lo = i0 / (M - 1) if M > 1 else 0.0
+        s_hi = (i1 - 1) / (M - 1) if M > 1 else 1.0
+        in_seg = (s_grid >= s_lo - _EPS) & (s_grid <= s_hi + _EPS)
+        Fseg = np.where(in_seg, F, np.nan)
+        if np.all(np.isnan(Fseg)):
+            continue
+        s_peak = float(s_grid[np.nanargmax(Fseg)])
+        f_peak = float(np.nanmax(Fseg))
+        f_basin = _reactant_side_basin(F, s_grid, in_seg, s_peak)
+        barriers.append({"s_peak": s_peak, "barrier_kcal": f_peak - f_basin})
+    return barriers
+
+
+def _peak_barriers(F: np.ndarray, s_grid: np.ndarray, prominence: Optional[float] = None) -> List[dict]:
+    """Barriers as prominence-filtered local maxima of the PMF (for a freely optimized `string` path).
+
+    Empty PMF bins (NaN) are dropped to a contiguous finite sub-grid before peak finding; the barrier's
+    reactant-side basin is the peak's left base (scipy topographic prominence)."""
+    from scipy.signal import find_peaks, peak_prominences
+
+    finite = np.isfinite(F)
+    if not finite.any():
+        return []
+    idx = np.where(finite)[0]
+    Ff = F[idx]
+    sf = s_grid[idx]
+    span = float(np.nanmax(Ff) - np.nanmin(Ff))
+    if prominence is None:
+        prominence = max(0.5, 0.15 * span)                     # kcal/mol; ignore tiny MBAR ripples
+    peaks, _ = find_peaks(Ff, prominence=prominence)
+    if peaks.size == 0:
+        # monotonic PMF (or single boundary maximum): one barrier at the global max
+        gp = int(np.argmax(Ff))
+        basin = float(np.min(Ff[: gp + 1]))
+        return [{"s_peak": float(sf[gp]), "barrier_kcal": float(Ff[gp]) - basin}]
+    left_bases = peak_prominences(Ff, peaks)[1]
+    return [{"s_peak": float(sf[p]), "barrier_kcal": float(Ff[p] - Ff[lb])}
+            for p, lb in zip(peaks, left_bases)]
+
+
+def _clear_old_ts(out: Path) -> None:
+    """Remove any TS files from a previous run so a single->multi (or multi->single) rerun cannot leave
+    a stale ``ts.rst7`` that masks the newly written ``ts_*.rst7`` (and vice versa)."""
+    for p in [out / "ts.rst7", out / TS_META, *out.glob("ts_*.rst7")]:
+        if p.exists():
+            p.unlink()
+
+
+def select_shooting_points(method_dir, prefix: str, cvset, n_points: int,
+                           barrier_s: Optional[float] = None, tol: float = 0.05) -> List[np.ndarray]:
+    """Recorded frames near a barrier, as committor shooting points (coords (n_atoms,3), Angstrom).
+
+    ``barrier_s`` picks WHICH barrier to shoot (a multi-step run has several); when None it falls back to
+    the global PMF maximum. Reads the method's recording (``<prefix>.nc`` + ``.npz``), projects every
+    recorded frame onto s, and returns up to ``n_points`` frames within ``tol`` of ``barrier_s`` (falling
     back to the closest frames if none are within tol)."""
     from parmed.amber import NetCDFTraj
     from swarmfes.fes import path_cv, auto_lambda
@@ -38,7 +121,8 @@ def select_shooting_points(method_dir, prefix: str, cvset, n_points: int,
     if not nc.exists():
         return []
     fes = np.load(md / "fes.npz")
-    barrier_s = float(fes["s"][np.nanargmax(fes["F_s"])])
+    if barrier_s is None:
+        barrier_s = float(fes["s"][np.nanargmax(fes["F_s"])])
     string = String(np.load(md / "string_final.npy"), periods=cvset.periods)
     cv = np.load(md / f"{prefix}.npz")["cv"]
     # reuse the lambda the PMF was built with (persisted to fes.npz); fall back to auto only if absent
@@ -57,7 +141,10 @@ def select_shooting_points(method_dir, prefix: str, cvset, n_points: int,
 
 def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str, outdir,
                segment_bounds: Optional[List[int]] = None, logger=print) -> List[dict]:
-    """Write the TS structure(s) at the PMF barrier(s). Returns one dict per TS."""
+    """Write the TS structure(s) at the PMF barrier(s). Returns one dict per TS.
+
+    ``segment_bounds`` (umbrella) splits the PMF by the user's CV-segments; without it (string) the
+    barriers are the PMF's prominence-filtered local maxima. Each TS records its own ``barrier_s``."""
     import parmed
     from parmed.amber import NetCDFTraj
 
@@ -69,25 +156,31 @@ def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str
     F = np.asarray(fes_result["F_s"], float)
     s_grid = np.asarray(fes_result["s"], float)
     M = len(string.images)
-    bounds = list(segment_bounds) if segment_bounds else [M]
-    seg_starts = [0] + bounds[:-1]
+
+    # `umbrella` always supplies segment_bounds (the user's declared CV-segments) — honor them, so a
+    # single-segment "concerted" run yields ONE TS (its global barrier) and an N-segment run yields N.
+    # `string` optimizes the path freely (bounds=None), so its barriers are the PMF's local maxima.
+    if segment_bounds is not None:
+        barriers = _segment_barriers(F, s_grid, M, list(segment_bounds))
+    else:
+        barriers = _peak_barriers(F, s_grid)
+    if not barriers:
+        logger("[ts] no PMF barrier found; no TS structure extracted")
+        return []
+
+    out = Path(outdir)
+    _clear_old_ts(out)                                         # never let a prior run's TS files linger
 
     traj = NetCDFTraj.open_old(rec_summary["nc"])
     coords = np.asarray(traj.coordinates)                      # (n_frames, n_atoms, 3)
     boxes = np.asarray(traj.box) if traj.box is not None else None
     traj.close()
 
-    out = Path(outdir)
+    multi = len(barriers) > 1
     results: List[dict] = []
-    multi = len(bounds) > 1
-    for si, (i0, i1) in enumerate(zip(seg_starts, bounds)):
-        s_lo = i0 / (M - 1) if M > 1 else 0.0
-        s_hi = (i1 - 1) / (M - 1) if M > 1 else 1.0
-        in_seg = (s_grid >= s_lo - 1e-9) & (s_grid <= s_hi + 1e-9)
-        Fseg = np.where(in_seg, F, np.nan)
-        if np.all(np.isnan(Fseg)):
-            continue
-        star = float(s_grid[np.nanargmax(Fseg)])
+    meta: dict = {}
+    for si, bar in enumerate(barriers):
+        star = bar["s_peak"]
         idx = int(np.argmin(np.abs(s_frames - star)))
         st = parmed.load_file(topology)
         st.coordinates = coords[idx]
@@ -95,12 +188,26 @@ def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str
             st.box = boxes[idx]
         name = f"ts_{si + 1}.rst7" if multi else "ts.rst7"
         path = out / name
-        st.save(str(path), overwrite=True)
-        # per-segment activation: measure from THIS segment's basin (not the global PMF minimum), so a
-        # multi-step step-2 barrier is referenced to the intermediate, not the overall reactant.
-        barrier = float(np.nanmax(Fseg) - np.nanmin(Fseg))
-        results.append({"ts": str(path), "frame": idx, "s_frame": float(s_frames[idx]),
-                        "barrier_s": star, "barrier_kcal": barrier, "segment": si + 1})
-        logger(f"[ts] segment {si + 1}: barrier at s={star:.3f} ({barrier:.2f} kcal/mol) -> "
+        tmp = str(path) + ".tmp"
+        st.save(tmp, format="rst7", overwrite=True)            # atomic write
+        os.replace(tmp, path)
+        rec = {"ts": str(path), "frame": idx, "s_frame": float(s_frames[idx]),
+               "barrier_s": star, "barrier_kcal": float(bar["barrier_kcal"]), "segment": si + 1}
+        results.append(rec)
+        meta[name] = {"barrier_s": star, "barrier_kcal": float(bar["barrier_kcal"]), "segment": si + 1}
+        logger(f"[ts] barrier {si + 1}: s={star:.3f} ({bar['barrier_kcal']:.2f} kcal/mol) -> "
                f"frame {idx} (s={s_frames[idx]:.3f}) -> {path}")
+    (out / TS_META).write_text(json.dumps(meta, indent=2))
     return results
+
+
+def load_ts_meta(method_dir) -> dict:
+    """Per-TS metadata written by ``extract_ts`` ({filename: {barrier_s, barrier_kcal, segment}}); {} if
+    absent (e.g. an older run) — callers then fall back to the global barrier."""
+    p = Path(method_dir) / TS_META
+    if not p.exists():
+        return {}
+    try:
+        return json.loads(p.read_text())
+    except Exception:
+        return {}

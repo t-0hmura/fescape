@@ -38,6 +38,8 @@ def in_basin(cv_vec: np.ndarray, basin, cv_names: List[str]) -> bool:
 def shoot_committor(engine, cvset, positions_ang, basin_R, basin_P, n_shots: int, max_steps: int,
                     check_every: int, base_seed: int = 90001, logger=print) -> dict:
     """Shoot ``n_shots`` unbiased trajectories from ``positions_ang`` and return the committor result."""
+    if check_every < 1:
+        raise ValueError(f"committor check_every must be >= 1 (got {check_every})")
     cv_names = cvset.names
     engine.clear_restraints()
     n_R = n_P = n_U = 0
@@ -48,8 +50,9 @@ def shoot_committor(engine, cvset, positions_ang, basin_R, basin_P, n_shots: int
         outcome = "U"
         steps = 0
         while steps < max_steps:
-            engine.run(check_every)
-            steps += check_every
+            chunk = min(check_every, max_steps - steps)   # clamp the last chunk so total <= max_steps
+            engine.run(chunk)
+            steps += chunk
             z = engine.cv()
             if in_basin(z, basin_P, cv_names):
                 outcome = "P"; break

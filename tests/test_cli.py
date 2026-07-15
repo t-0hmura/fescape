@@ -20,6 +20,17 @@ def test_init_writes_template(tmp_path):
     assert "cvs:" in txt and "ml_region:" in txt
 
 
+def test_init_refuses_to_clobber_existing(tmp_path):
+    out = tmp_path / "system.yaml"
+    out.write_text("my: customized config\n")
+    r = CliRunner().invoke(main, ["init", "-o", str(out)])
+    assert r.exit_code != 0                                  # refuses without --force
+    assert out.read_text() == "my: customized config\n"     # untouched
+    r2 = CliRunner().invoke(main, ["init", "-o", str(out), "--force"])
+    assert r2.exit_code == 0, r2.output
+    assert "cvs:" in out.read_text()                         # overwritten with --force
+
+
 def test_template_is_valid_yaml():
     from fescout.cli import TEMPLATE
     doc = yaml.safe_load(TEMPLATE)
@@ -48,5 +59,5 @@ def test_status_command_reports_all_pending(tmp_path):
     }))
     r = CliRunner().invoke(main, ["status", "-c", str(p), "-w", str(tmp_path)])
     assert r.exit_code == 0, r.output
-    for stage in ("minimize", "equilibrate", "release", "swarm"):
+    for stage in ("minimize", "equilibrate", "release", "string (swarm)", "umbrella", "committor"):
         assert f"[ ] {stage}" in r.output

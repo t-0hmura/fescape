@@ -53,6 +53,18 @@ def build_fixed_string(reaction_path: dict, periods, z_react: Optional[np.ndarra
         ts = np.linspace(0.0, 1.0, n)
         pts = a[None, :] + ts[:, None] * delta[None, :]
         if si > 0:
+            # segment i must START where segment i-1 ENDED — the shared intermediate is then dropped
+            # exactly once. A mismatch means the chain is discontinuous and dropping pts[1:] would
+            # silently delete a real waypoint, so reject it instead.
+            prev_to = np.asarray(segments[si - 1]["to_cv"], float)
+            gap = a - prev_to
+            if finite.any():
+                pf = per[finite]
+                gap[finite] = (gap[finite] + pf / 2.0) % pf - pf / 2.0
+            if not np.allclose(gap, 0.0, atol=1e-6):
+                raise ValueError(
+                    f"segment {si}: from_cv {a.tolist()} does not match segment {si - 1} to_cv "
+                    f"{prev_to.tolist()}; consecutive segments must be continuous (share the intermediate).")
             pts = pts[1:]   # drop the intermediate shared with the previous segment's end
         images.extend(pts)
         bounds.append(len(images))

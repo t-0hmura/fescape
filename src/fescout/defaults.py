@@ -5,6 +5,7 @@ straight through to the swarmfes library.
 """
 from __future__ import annotations
 
+import copy
 from typing import Any, Dict
 
 # MM endpoint-prep stages (OpenMM, full periodic PME box, nothing frozen).
@@ -23,7 +24,9 @@ MD_KW: Dict[str, Any] = {
     "pressure_bar": 1.0,
     "friction_per_ps": 1.0,
     "nonbonded_cutoff_nm": 1.0,
-    "restraint_mask": "protein_heavy",  # which atoms get the equilibration positional restraint
+    # equilibration positional-restraint selection: "solute_heavy" (all non-solvent heavy atoms;
+    # "protein_heavy" is a kept alias for the same selection) or "none" (unrestrained equilibration).
+    "restraint_mask": "solute_heavy",
 }
 
 # Passed verbatim to swarmfes (see swarmfes.defaults). fescout only sets sensible pipeline defaults.
@@ -38,15 +41,17 @@ FES_KW: Dict[str, Any] = {"window_force": 60.0, "window_steps": 200000, "window_
 # committor (the `ts` command): shoot unbiased trajectories from the TS, classify into the R / P basins.
 COMMITTOR_KW: Dict[str, Any] = {"n_shots": 100, "max_steps": 5000, "check_every": 50, "n_shot_points": 1,
                                 "basin_R": None, "basin_P": None}
-HPC_KW: Dict[str, Any] = {"site": "local", "jobname": "fescout"}
 
 
 def deep_merge(base: dict, override: dict | None) -> dict:
-    """Recursively merge override into a copy of base (override wins; dicts merged)."""
-    out = dict(base)
+    """Recursively merge override into a DEEP copy of base (override wins; nested dicts merged).
+
+    Deep-copying keeps each loaded config independent of the module-level defaults (and of other loads
+    in the same process): mutating a returned nested dict/list never leaks back into the defaults."""
+    out = copy.deepcopy(base)
     for k, v in (override or {}).items():
         if isinstance(v, dict) and isinstance(out.get(k), dict):
             out[k] = deep_merge(out[k], v)
         else:
-            out[k] = v
+            out[k] = copy.deepcopy(v)
     return out

@@ -51,6 +51,14 @@ def run_pipeline(cfg: dict, workdir: Path, from_stage: Optional[str] = None,
     # An explicit --from means "redo from here": its outputs (and everything downstream) are stale, so
     # rerun them even if the sentinels exist. A bare run stays idempotent (resume, skipping done stages).
     force_from = force or (from_stage is not None)
+    if force_from:
+        # Rerunning [start, end] makes every stage from `start` to the LAST stage stale — including any
+        # beyond `end` that a limited --to leaves untouched. Remove their sentinels so a later bare run
+        # recomputes them instead of skipping on a now-inconsistent (old-generation) output.
+        for j in range(start, len(STAGES)):
+            for p in _expected(wd, STAGES[j]):
+                if p.exists():
+                    p.unlink()
     from .stages import minimize, equilibrate, release, swarm
 
     for i in range(start, end + 1):

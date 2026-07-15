@@ -27,6 +27,14 @@ def test_in_basin_bad_op_raises():
         in_basin(np.array([0.0]), {"cv": 0, "op": "~", "val": 0.0}, ["x"])
 
 
+def test_shoot_committor_rejects_nonpositive_check_every():
+    # validated before any engine use, so no swarmfes needed
+    from fescout.committor import shoot_committor
+    with pytest.raises(ValueError):
+        shoot_committor(None, None, None, {}, {}, n_shots=1, max_steps=10, check_every=0,
+                        logger=lambda *_: None)
+
+
 def test_shoot_commits_to_starting_basin():
     pytest.importorskip("swarmfes")
     from swarmfes.cv import CollectiveVariable, CVSet

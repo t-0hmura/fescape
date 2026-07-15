@@ -49,8 +49,8 @@ fescout ts       -> d_committor/   committor (pB): shoot unbiased trajectories f
 mdflow is AMBER-`pmemd`-based with a raw-PDB→build-box input contract — the opposite engine and contract,
 so nothing is imported. What is reused as a *pattern*: the STAGES list + idempotent `run_pipeline` +
 `_expected_outputs` + `status`; the `defaults.py`-single-source + deep-merge `config.py`; the Click
-`DefaultGroup` CLI with per-stage subcommands + `run`/`status`/`submit`/`init`; the `sites/` submit-script
-renderer (PBS/UGE/local) with per-node preflight; `render.atomic_write`; the restart-resume pattern.
+CLI with per-stage subcommands + `run`/`status`/`init`; `render.atomic_write_text`; the restart-resume
+pattern. (An HPC `submit`/`sites` renderer is a possible future addition, not currently implemented.)
 
 ## Config (`system.yaml`)
 

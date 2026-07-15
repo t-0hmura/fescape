@@ -16,7 +16,8 @@ from ..fe_core import run_production_fes
 
 
 def umbrella_output(workdir: Path) -> Path:
-    return Path(workdir) / "d_umbrella" / "string_final.npy"
+    # FES artifact (written only when do_fes) is the completion sentinel, not string_final.npy.
+    return Path(workdir) / "d_umbrella" / "fes.npz"
 
 
 def run_umbrella_method(cfg: dict, workdir: Path, do_fes: bool = True, logger=print) -> Path:

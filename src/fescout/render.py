@@ -1,4 +1,4 @@
-"""Atomic file writes + Jinja rendering (mdflow pattern: tmp + rename, never half-written on SIGINT)."""
+"""Atomic text write (mdflow pattern: tmp + rename, never half-written on SIGINT)."""
 from __future__ import annotations
 
 import os
@@ -11,8 +11,3 @@ def atomic_write_text(path: str | Path, text: str) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(text)
     os.replace(tmp, path)
-
-
-def render(template: str, **ctx) -> str:
-    from jinja2 import Template
-    return Template(template).render(**ctx)

@@ -25,6 +25,45 @@ def test_deep_merge_recurses_and_preserves_siblings():
     assert base["minimize"]["steps"] == 5000    # base not mutated
 
 
+def test_deep_merge_returns_independent_copy():
+    # mutating a nested dict/list in the merged result must NOT leak back into the base defaults
+    base = {"a": {"x": 1}, "lst": [1, 2]}
+    out = deep_merge(base, {"b": 2})
+    out["a"]["x"] = 999
+    out["lst"].append(3)
+    assert base["a"]["x"] == 1           # base nested dict untouched
+    assert base["lst"] == [1, 2]         # base list untouched
+
+
+def test_two_loads_are_isolated(tmp_path):
+    p = tmp_path / "system.yaml"
+    p.write_text(yaml.safe_dump(_min_cfg()))
+    c1 = load_config(str(p))
+    c1["md"]["minimize"]["steps"] = 123           # mutate the first load
+    c2 = load_config(str(p))
+    assert c2["md"]["minimize"]["steps"] == 5000  # second load unaffected (no shared defaults)
+
+
+def test_fes_temperature_syncs_to_engine(tmp_path):
+    p = tmp_path / "system.yaml"
+    p.write_text(yaml.safe_dump(_min_cfg(engine={"temperature_K": 350.0})))
+    cfg = load_config(str(p))
+    # MBAR must analyze at the sampling temperature: fes temp follows engine temp when unset by the user
+    assert cfg["fes"]["temperature_K"] == 350.0
+
+
+def test_explicit_fes_temperature_is_respected_with_warning(tmp_path):
+    import warnings
+    p = tmp_path / "system.yaml"
+    p.write_text(yaml.safe_dump(_min_cfg(engine={"temperature_K": 350.0},
+                                         fes={"temperature_K": 310.0})))
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        cfg = load_config(str(p))
+    assert cfg["fes"]["temperature_K"] == 310.0          # explicit user value kept
+    assert any("temperature" in str(x.message) for x in w)  # but the mismatch is warned
+
+
 def test_load_config_fills_defaults(tmp_path):
     p = tmp_path / "system.yaml"
     p.write_text(yaml.safe_dump(_min_cfg()))

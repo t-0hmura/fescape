@@ -39,12 +39,21 @@ def run_production_fes(cfg: dict, outdir, cvset, string, engine, init_states,
         dt_ps = float(cfg["engine"].get("timestep_fs", 1.0)) / 1000.0
         recorder = TrajectoryRecorder(out, n_atoms=n_atoms, dt_ps=dt_ps, prefix=label)
 
-    samples = fesmod.run_umbrella(engine, cvset, string, k=wf, fes_kw=cfg["fes"],
-                                  init_states=init_states, recorder=recorder, logger=logger)
-    rec_summary = recorder.close() if recorder else None
+    try:
+        samples = fesmod.run_umbrella(engine, cvset, string, k=wf, fes_kw=cfg["fes"],
+                                      init_states=init_states, recorder=recorder, logger=logger)
+    finally:
+        rec_summary = recorder.close() if recorder else None  # close even if sampling raises
     result["recording"] = rec_summary
 
     fes_result = fesmod.fes_mbar(samples, string.images, wf, cvset, fes_kw=cfg["fes"])
+    # An all-NaN PMF means MBAR failed (e.g. insufficient window overlap). Do NOT save results / the
+    # stage sentinel — otherwise the failure is logged as a `nan` barrier and the next run skips the
+    # stage as "complete" instead of surfacing the MBAR failure.
+    if not np.any(np.isfinite(np.asarray(fes_result["F_s"], float))):
+        raise RuntimeError(
+            f"[{label}] MBAR PMF is entirely non-finite (window overlap/sampling insufficient); "
+            "not saving results. Increase window overlap, window_steps, or the number of windows.")
     result["fes"] = fes_result
     barrier = float(np.nanmax(fes_result["F_s"]) - np.nanmin(fes_result["F_s"]))
     result["barrier_kcal"] = barrier

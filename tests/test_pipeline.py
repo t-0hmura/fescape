@@ -31,11 +31,16 @@ def stubbed(monkeypatch, tmp_path):
         calls.append(("release", ep)); touch(release_output(wd, ep))
 
     def fake_swarm(cfg, wd, do_fes=True, logger=print):
-        calls.append(("swarm", do_fes)); touch(swarm_output(wd))
+        # the sentinel is the FES artifact, written only when do_fes (mirrors the real stage)
+        calls.append(("swarm", do_fes))
+        if do_fes:
+            touch(swarm_output(wd))
 
     def fake_umbrella(cfg, wd, do_fes=True, logger=print):
         from fescout.stages.umbrella import umbrella_output
-        calls.append(("umbrella", do_fes)); touch(umbrella_output(wd))
+        calls.append(("umbrella", do_fes))
+        if do_fes:
+            touch(umbrella_output(wd))
 
     monkeypatch.setattr("fescout.stages.minimize.run_minimize", fake_min)
     monkeypatch.setattr("fescout.stages.equilibrate.run_equilibrate", fake_eq)
@@ -125,6 +130,33 @@ def test_no_fes_flag_propagates(stubbed):
     calls, wd = stubbed
     run_pipeline({}, wd, do_fes=False, logger=lambda *a: None)
     assert ("swarm", False) in calls
+
+
+def test_no_fes_does_not_mark_swarm_complete(stubbed):
+    # --no-fes runs the path but produces no FES artifact, so the swarm stage is NOT complete and a
+    # later default (--fes) run must actually recompute it rather than skip.
+    calls, wd = stubbed
+    st = run_pipeline({}, wd, do_fes=False, logger=lambda *a: None)
+    assert st["swarm"] is False and not swarm_output(wd).exists()
+    calls.clear()
+    run_pipeline({}, wd, do_fes=True, logger=lambda *a: None)
+    assert ("swarm", True) in calls and swarm_output(wd).exists()
+
+
+def test_from_stage_invalidates_downstream_sentinels(stubbed):
+    # after a full run, re-running only equilibrate must invalidate the now-stale release+swarm outputs
+    calls, wd = stubbed
+    run_pipeline({}, wd, logger=lambda *a: None)
+    assert release_output(wd, "R").exists() and swarm_output(wd).exists()
+    calls.clear()
+    run_pipeline({}, wd, from_stage="equilibrate", to_stage="equilibrate", logger=lambda *a: None)
+    assert _stage_names(calls) == ["equilibrate"]                 # only equilibrate reran
+    assert not release_output(wd, "R").exists()                  # downstream sentinels removed
+    assert not swarm_output(wd).exists()
+    # a subsequent bare run recomputes exactly the invalidated downstream stages
+    calls.clear()
+    run_pipeline({}, wd, logger=lambda *a: None)
+    assert _stage_names(calls) == ["release", "swarm"]
 
 
 def test_umbrella_pipeline_runs_mm_prep_then_umbrella(stubbed):

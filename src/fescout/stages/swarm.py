@@ -14,7 +14,9 @@ from ..fe_core import run_production_fes
 
 
 def swarm_output(workdir: Path) -> Path:
-    return Path(workdir) / "d_swarm" / "string_final.npy"
+    # the FES artifact (written only when do_fes) is the completion sentinel — NOT string_final.npy,
+    # which `--no-fes` also writes, so `--no-fes` must not count the stage as FES-complete.
+    return Path(workdir) / "d_swarm" / "fes.npz"
 
 
 def run_swarm(cfg: dict, workdir: Path, do_fes: bool = True, logger=print) -> Path:

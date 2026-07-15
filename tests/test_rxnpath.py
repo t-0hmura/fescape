@@ -26,6 +26,15 @@ def test_multi_segment_drops_shared_intermediate():
     assert np.allclose(string.images[3], [1, 1])    # the intermediate appears exactly once
 
 
+def test_rejects_discontinuous_segments():
+    # segment 2 must start where segment 1 ended; otherwise dropping the shared point would silently
+    # delete a real waypoint, so the builder rejects it.
+    rp = {"segments": [{"from_cv": [0, 0], "to_cv": [1, 1], "n_windows": 4},
+                       {"from_cv": [2, 2], "to_cv": [3, 0], "n_windows": 4}]}   # 1,1 != 2,2
+    with pytest.raises(ValueError):
+        build_fixed_string(rp, periods=INF2)
+
+
 def test_fallback_to_endpoint_cvs():
     string, bounds = build_fixed_string({}, periods=np.array([np.inf]),
                                         z_react=np.array([0.0]), z_prod=np.array([3.0]))
