@@ -5,7 +5,8 @@ machinery (which checks those files) drives skip/force/--from behaviour exactly 
 """
 import pytest
 
-from fescout.pipeline import STAGES, status, run_pipeline, _stage_index
+from fescout.pipeline import (STAGES, status, run_pipeline, run_single_stage, run_umbrella_pipeline,
+                              _stage_index)
 from fescout.stages.minimize import min_output
 from fescout.stages.equilibrate import eq_output
 from fescout.stages.release import release_output
@@ -173,9 +174,60 @@ def test_umbrella_pipeline_runs_mm_prep_then_umbrella(stubbed):
 
 
 def test_umbrella_pipeline_force_reruns(stubbed):
-    from fescout.pipeline import run_umbrella_pipeline
     calls, wd = stubbed
     run_umbrella_pipeline({}, wd, logger=lambda *a: None)
     calls.clear()
     run_umbrella_pipeline({}, wd, force=True, logger=lambda *a: None)
     assert _stage_names(calls) == ["minimize", "equilibrate", "release", "umbrella"]
+
+
+# --- fingerprint manifest: content-change detection, idempotent per-stage, cross-method invalidation ---
+_CFG = {"md": {"minimize": {"steps": 1}, "equilibrate": {}, "release": {}}, "engine": {},
+        "smwst": {}, "swarm": {}, "fes": {"window_steps": 100}, "cvs": [], "ml_region": [0],
+        "restraint_force_k": 60.0}
+
+
+def test_config_change_reruns_only_affected_stage(stubbed):
+    calls, wd = stubbed
+    run_pipeline(_CFG, wd, logger=lambda *a: None)
+    calls.clear()
+    run_pipeline(_CFG, wd, logger=lambda *a: None)              # unchanged -> everything skipped
+    assert calls == []
+    cfg2 = {**_CFG, "fes": {"window_steps": 999}}               # changes only the swarm fingerprint
+    run_pipeline(cfg2, wd, logger=lambda *a: None)
+    assert _stage_names(calls) == ["swarm"]                     # MM prep still valid, only swarm reran
+
+
+def test_upstream_config_change_reruns_downstream(stubbed):
+    calls, wd = stubbed
+    run_pipeline(_CFG, wd, logger=lambda *a: None)
+    calls.clear()
+    cfg2 = {**_CFG, "md": {**_CFG["md"], "minimize": {"steps": 999}}}   # changes minimize -> cascades
+    run_pipeline(cfg2, wd, logger=lambda *a: None)
+    assert _stage_names(calls) == STAGES                       # whole chain reruns
+
+
+def test_single_stage_idempotent_unless_force(stubbed):
+    calls, wd = stubbed
+    run_single_stage(_CFG, wd, "minimize", logger=lambda *a: None)
+    assert _stage_names(calls) == ["minimize"]
+    calls.clear()
+    run_single_stage(_CFG, wd, "minimize", logger=lambda *a: None)      # up to date -> skip, no deletion
+    assert calls == []
+    run_single_stage(_CFG, wd, "minimize", force=True, logger=lambda *a: None)
+    assert _stage_names(calls) == ["minimize"]
+
+
+def test_release_rerun_invalidates_both_methods_and_committor(stubbed):
+    from fescout.stages.umbrella import umbrella_output
+    from fescout.stages.ts import committor_output
+    calls, wd = stubbed
+    run_pipeline(_CFG, wd, logger=lambda *a: None)             # swarm
+    run_umbrella_pipeline(_CFG, wd, logger=lambda *a: None)    # umbrella
+    committor_output(wd).parent.mkdir(parents=True, exist_ok=True)
+    committor_output(wd).write_text("x")                       # pretend committor ran
+    assert swarm_output(wd).exists() and umbrella_output(wd).exists() and committor_output(wd).exists()
+    run_single_stage(_CFG, wd, "release", force=True, logger=lambda *a: None)
+    assert not swarm_output(wd).exists()                       # string method invalidated
+    assert not umbrella_output(wd).exists()                    # umbrella method invalidated
+    assert not committor_output(wd).exists()                   # committor invalidated

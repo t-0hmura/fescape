@@ -1,12 +1,22 @@
-"""Pipeline orchestration (mdflow-style): an ordered list of idempotent stages, restart-safe, with
---from/--to selection and a status view. Each stage is skipped if its sentinel output already exists.
+"""Pipeline orchestration (mdflow-style): an ordered list of restart-safe stages with --from/--to and a
+status view. A stage is skipped only if its sentinel output exists AND a fingerprint manifest confirms the
+config + inputs + upstream stage that produced it are unchanged. Changing a stage's config/inputs (or
+rerunning an upstream stage) therefore invalidates it and everything downstream — including the other FES
+method and the committor, which share the MM prep.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 from pathlib import Path
 from typing import Dict, List, Optional
 
 STAGES: List[str] = ["minimize", "equilibrate", "release", "swarm"]
+MM_PREP: List[str] = ["minimize", "equilibrate", "release"]
+_ALIAS = {"string": "swarm"}                     # `string` is the user-facing name for the `swarm` stage
+_UPSTREAM = {"minimize": None, "equilibrate": "minimize", "release": "equilibrate",
+             "swarm": "release", "umbrella": "release"}
 
 
 def _expected(workdir: Path, stage: str) -> List[Path]:
@@ -14,29 +24,164 @@ def _expected(workdir: Path, stage: str) -> List[Path]:
     from .stages.equilibrate import eq_output
     from .stages.release import release_output
     from .stages.swarm import swarm_output
+    from .stages.umbrella import umbrella_output
+    from .stages.ts import committor_output
     wd = Path(workdir)
     return {
         "minimize": [min_output(wd, "R"), min_output(wd, "P")],
         "equilibrate": [eq_output(wd, "R"), eq_output(wd, "P")],
         "release": [release_output(wd, "R"), release_output(wd, "P")],
         "swarm": [swarm_output(wd)],
+        "umbrella": [umbrella_output(wd)],
+        "committor": [committor_output(wd)],
     }[stage]
 
 
-def _done(workdir: Path, stage: str) -> bool:
-    return all(p.exists() for p in _expected(workdir, stage))
+# --- fingerprint manifest (config + inputs + upstream identity per stage) -----------------------------
+def _manifest_file(workdir: Path) -> Path:
+    return Path(workdir) / ".fescout" / "manifest.json"
 
 
-def status(workdir: Path) -> Dict[str, bool]:
-    return {s: _done(workdir, s) for s in STAGES}
+def _load_manifest(workdir: Path) -> dict:
+    p = _manifest_file(workdir)
+    if not p.exists():
+        return {}
+    try:
+        return json.loads(p.read_text())
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def _save_manifest(workdir: Path, man: dict) -> None:
+    p = _manifest_file(workdir)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = str(p) + ".tmp"
+    Path(tmp).write_text(json.dumps(man, indent=2, sort_keys=True))
+    os.replace(tmp, p)
+
+
+def _sig(path):
+    """Cheap content signature (size, mtime_ns) for an input file; None if absent."""
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+        return [st.st_size, st.st_mtime_ns]
+    except OSError:
+        return None
+
+
+def _hash(obj) -> str:
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _expected_fp(cfg: dict, workdir: Path, stage: str, man: dict) -> str:
+    """Fingerprint a stage from the config that affects it, its input-file signatures, and the stored
+    fingerprint of the upstream stage (so an upstream rerun/change propagates)."""
+    md = cfg.get("md") or {}
+    eng = cfg.get("engine") or {}
+    common_md = {k: md.get(k) for k in ("temperature_K", "pressure_bar", "friction_per_ps",
+                                        "nonbonded_cutoff_nm", "constraints", "restraint_mask")}
+    common_eng = {k: eng.get(k) for k in ("platform", "precision")}
+    up = _UPSTREAM.get(stage)
+    parts: dict = {"stage": stage, "up": man.get(up, "") if up else ""}
+    if stage == "minimize":
+        parts.update(sub=md.get("minimize"), md=common_md, eng=common_eng, topo=_sig(cfg.get("topology")),
+                     r=_sig(cfg.get("reactant")), p=_sig(cfg.get("product")))
+    elif stage == "equilibrate":
+        parts.update(sub=md.get("equilibrate"), md=common_md, eng=common_eng)
+    elif stage == "release":
+        parts.update(sub=md.get("release"), md=common_md, eng=common_eng)
+    elif stage in ("swarm", "umbrella"):
+        parts.update(eng=eng, smwst=cfg.get("smwst"), swarm=cfg.get("swarm"), fes=cfg.get("fes"),
+                     cvs=cfg.get("cvs"), ml=cfg.get("ml_region"), k=cfg.get("restraint_force_k"))
+        if stage == "swarm":
+            parts["inter"] = [_sig(p) for p in (cfg.get("intermediates") or [])]
+        else:
+            parts["rxn"] = cfg.get("reaction_path")
+    return _hash(parts)
+
+
+def _done(workdir: Path, stage: str, cfg: Optional[dict] = None) -> bool:
+    """True if the stage's sentinel(s) exist and (when cfg is given) the manifest fingerprint matches the
+    current config/inputs/upstream. cfg=None falls back to existence-only (status display / no config)."""
+    if not all(p.exists() for p in _expected(workdir, stage)):
+        return False
+    if cfg is None:
+        return True
+    return _load_manifest(workdir).get(stage) == _expected_fp(cfg, workdir, stage, _load_manifest(workdir))
+
+
+def _mark_done(workdir: Path, stage: str, cfg: dict) -> None:
+    """Record the stage fingerprint — only if its sentinel actually exists (so `--no-fes`, which writes no
+    FES artifact, does not get marked complete)."""
+    if not all(p.exists() for p in _expected(workdir, stage)):
+        return
+    man = _load_manifest(workdir)
+    man[stage] = _expected_fp(cfg, workdir, stage, man)
+    _save_manifest(workdir, man)
+
+
+def _invalidate(workdir: Path, stages: List[str]) -> None:
+    """Remove the given stages' sentinels and manifest entries (so they are recomputed, not skipped)."""
+    man = _load_manifest(workdir)
+    for st in dict.fromkeys(stages):
+        for p in _expected(workdir, st):
+            if p.exists():
+                p.unlink()
+        man.pop(st, None)
+    _save_manifest(workdir, man)
+
+
+def _downstream(stage: str) -> List[str]:
+    """Stages made stale when ``stage`` is (re)run: later pipeline stages, plus — for shared MM prep — the
+    other FES method and the committor; a method rerun invalidates the committor."""
+    out: List[str] = []
+    if stage in STAGES:
+        out += STAGES[STAGES.index(stage) + 1:]
+    if stage in MM_PREP:
+        out += ["swarm", "umbrella", "committor"]
+    if stage in ("swarm", "umbrella"):
+        out.append("committor")
+    return out
+
+
+# --- stage execution ----------------------------------------------------------------------------------
+def _run_one_stage(cfg: dict, wd: Path, stage: str, do_fes: bool, logger) -> None:
+    from .stages import minimize, equilibrate, release, swarm
+    if stage == "minimize":
+        for ep in ("R", "P"):
+            minimize.run_minimize(cfg, ep, wd, logger)
+    elif stage == "equilibrate":
+        for ep in ("R", "P"):
+            equilibrate.run_equilibrate(cfg, ep, wd, logger)
+    elif stage == "release":
+        for ep in ("R", "P"):
+            release.run_release(cfg, ep, wd, logger)
+    elif stage == "swarm":
+        swarm.run_swarm(cfg, wd, do_fes=do_fes, logger=logger)
+
+
+def _execute(cfg: dict, wd: Path, stage: str, do_fes: bool, logger) -> None:
+    """Run a stage, record its fingerprint, and invalidate everything downstream (which just became
+    stale because this stage's output was regenerated)."""
+    logger(f"=== {stage} ===")
+    _run_one_stage(cfg, wd, stage, do_fes, logger)
+    _mark_done(wd, stage, cfg)
+    _invalidate(wd, _downstream(stage))
 
 
 def _stage_index(stage: Optional[str], default: int) -> int:
     if stage is None:
         return default
+    stage = _ALIAS.get(stage, stage)
     if stage not in STAGES:
-        raise ValueError(f"unknown stage {stage!r}; expected one of {STAGES}")
+        raise ValueError(f"unknown stage {stage!r}; expected one of {STAGES} (or 'string')")
     return STAGES.index(stage)
+
+
+def status(workdir: Path, cfg: Optional[dict] = None) -> Dict[str, bool]:
+    return {s: _done(workdir, s, cfg) for s in STAGES}
 
 
 def run_pipeline(cfg: dict, workdir: Path, from_stage: Optional[str] = None,
@@ -48,56 +193,43 @@ def run_pipeline(cfg: dict, workdir: Path, from_stage: Optional[str] = None,
     end = _stage_index(to_stage, len(STAGES) - 1)
     if start > end:
         raise ValueError(f"--from {from_stage!r} comes after --to {to_stage!r}")
-    # An explicit --from means "redo from here": its outputs (and everything downstream) are stale, so
-    # rerun them even if the sentinels exist. A bare run stays idempotent (resume, skipping done stages).
+    # An explicit --from means "redo from here even if unchanged". A bare run resumes: each stage is
+    # skipped only if its fingerprint still matches (config/inputs/upstream unchanged).
     force_from = force or (from_stage is not None)
-    if force_from:
-        # Rerunning [start, end] makes every stage from `start` to the LAST stage stale — including any
-        # beyond `end` that a limited --to leaves untouched. Remove their sentinels so a later bare run
-        # recomputes them instead of skipping on a now-inconsistent (old-generation) output.
-        for j in range(start, len(STAGES)):
-            for p in _expected(wd, STAGES[j]):
-                if p.exists():
-                    p.unlink()
-    from .stages import minimize, equilibrate, release, swarm
-
     for i in range(start, end + 1):
         stage = STAGES[i]
-        if not force_from and _done(wd, stage):
-            logger(f"[skip] {stage} (outputs exist)")
+        if not force_from and _done(wd, stage, cfg):
+            logger(f"[skip] {stage} (up to date)")
             continue
-        logger(f"=== {stage} ===")
-        if stage == "minimize":
-            for ep in ("R", "P"):
-                minimize.run_minimize(cfg, ep, wd, logger)
-        elif stage == "equilibrate":
-            for ep in ("R", "P"):
-                equilibrate.run_equilibrate(cfg, ep, wd, logger)
-        elif stage == "release":
-            for ep in ("R", "P"):
-                release.run_release(cfg, ep, wd, logger)
-        elif stage == "swarm":
-            swarm.run_swarm(cfg, wd, do_fes=do_fes, logger=logger)
-    return status(wd)
+        _execute(cfg, wd, stage, do_fes, logger)
+    return status(wd, cfg)
+
+
+def run_single_stage(cfg: dict, workdir: Path, stage: str, force: bool = False,
+                     logger=print) -> Dict[str, bool]:
+    """`fescout <stage>`: run exactly one stage. Idempotent unless ``force`` (it does NOT force just
+    because it is a single-stage command); a real rerun still invalidates downstream stages."""
+    wd = Path(workdir)
+    wd.mkdir(parents=True, exist_ok=True)
+    stage = _ALIAS.get(stage, stage)
+    if stage not in STAGES:
+        raise ValueError(f"unknown stage {stage!r}; expected one of {STAGES}")
+    if not force and _done(wd, stage, cfg):
+        logger(f"[skip] {stage} (up to date)")
+    else:
+        _execute(cfg, wd, stage, True, logger)
+    return status(wd, cfg)
 
 
 # --- shared MM-prep + the umbrella method (an alternative final FE step to the string method) ---------
-MM_PREP: List[str] = ["minimize", "equilibrate", "release"]
-
-
 def ensure_mm_prep(cfg: dict, workdir: Path, force: bool = False, logger=print) -> None:
     """Run minimize -> equilibrate -> release for both endpoints (idempotent unless ``force``)."""
-    from .stages import minimize, equilibrate, release
     wd = Path(workdir)
-    runners = {"minimize": minimize.run_minimize, "equilibrate": equilibrate.run_equilibrate,
-               "release": release.run_release}
     for stage in MM_PREP:
-        if not force and _done(wd, stage):
-            logger(f"[skip] {stage} (outputs exist)")
+        if not force and _done(wd, stage, cfg):
+            logger(f"[skip] {stage} (up to date)")
             continue
-        logger(f"=== {stage} ===")
-        for ep in ("R", "P"):
-            runners[stage](cfg, ep, wd, logger)
+        _execute(cfg, wd, stage, True, logger)
 
 
 def run_umbrella_pipeline(cfg: dict, workdir: Path, force: bool = False, do_fes: bool = True,
@@ -107,9 +239,12 @@ def run_umbrella_pipeline(cfg: dict, workdir: Path, force: bool = False, do_fes:
     wd = Path(workdir)
     wd.mkdir(parents=True, exist_ok=True)
     ensure_mm_prep(cfg, wd, force, logger)
-    if not force and umbrella.umbrella_output(wd).exists():
-        logger("[skip] umbrella (outputs exist)")
+    if not force and _done(wd, "umbrella", cfg):
+        logger("[skip] umbrella (up to date)")
     else:
         logger("=== umbrella ===")
+        _invalidate(wd, ["umbrella"])          # failure-safe: drop the old sentinel BEFORE rerunning
         umbrella.run_umbrella_method(cfg, wd, do_fes=do_fes, logger=logger)
+        _mark_done(wd, "umbrella", cfg)         # no-op if --no-fes wrote no FES sentinel
+        _invalidate(wd, ["committor"])          # the committor now validates a stale TS -> invalidate
     return {"umbrella": umbrella.umbrella_output(wd).exists()}

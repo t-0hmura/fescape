@@ -77,14 +77,18 @@ def _drive(config: str, workdir, frm, to, force, do_fes):
     from .pipeline import run_pipeline
     cfg = load_config(config)
     wd = workdir or cfg["_root"]
-    st = run_pipeline(cfg, wd, from_stage=frm, to_stage=to, force=force, do_fes=do_fes, logger=click.echo)
+    try:
+        st = run_pipeline(cfg, wd, from_stage=frm, to_stage=to, force=force, do_fes=do_fes,
+                          logger=click.echo)
+    except ValueError as exc:                       # bad --from/--to stage name or order
+        raise click.ClickException(str(exc))
     click.echo(f"[fescout] status: {st}")
 
 
 @main.command()
 @click.option("-c", "--config", "config", required=True)
 @click.option("-w", "--workdir", default=None)
-@click.option("--from", "frm", default=None, help="start stage (minimize/equilibrate/release/swarm)")
+@click.option("--from", "frm", default=None, help="start stage (minimize/equilibrate/release/string)")
 @click.option("--to", "to", default=None, help="end stage")
 @click.option("--force", is_flag=True, help="rerun stages even if outputs exist")
 @click.option("--fes/--no-fes", "do_fes", default=True, help="run umbrella+MBAR FES after SMwST")
@@ -96,7 +100,7 @@ def run(config, workdir, frm, to, force, do_fes) -> None:
 @main.command()
 @click.option("-c", "--config", "config", required=True)
 @click.option("-w", "--workdir", default=None)
-@click.option("--from", "frm", default=None, help="start stage (minimize/equilibrate/release/swarm)")
+@click.option("--from", "frm", default=None, help="start stage (minimize/equilibrate/release/string)")
 @click.option("--to", "to", default=None, help="end stage")
 @click.option("--force", is_flag=True, help="rerun stages even if outputs exist")
 @click.option("--fes/--no-fes", "do_fes", default=True, help="run umbrella+MBAR FES after SMwST")
@@ -141,34 +145,39 @@ def ts(config, workdir) -> None:
 @click.option("-c", "--config", "config", required=True)
 @click.option("-w", "--workdir", default=None)
 def status(config, workdir) -> None:
-    """Show per-stage completion (MM prep + whichever FES method(s) + committor have run)."""
+    """Show per-stage completion (MM prep + whichever FES method(s) + committor have run).
+
+    A stage shows complete only if its outputs exist AND their fingerprint still matches the current
+    config/inputs — so a stale (config-changed or upstream-rerun) stage reads as pending."""
     from .config import load_config
-    from .pipeline import status as _status
-    from .stages.umbrella import umbrella_output
-    from .stages.ts import committor_output
+    from .pipeline import status as _status, _done
     cfg = load_config(config)
     wd = Path(workdir or cfg["_root"])
-    rows = _status(wd)
+    rows = _status(wd, cfg)
     # `swarm` is the internal registry name for the `string` method; show it as such, then the
     # alternative `umbrella` method and the `committor` validation (each independent of the string path).
     label = {"swarm": "string (swarm)"}
     for stage, done in rows.items():
         click.echo(f"  {'[x]' if done else '[ ]'} {label.get(stage, stage)}")
-    for name, done in (("umbrella", umbrella_output(wd).exists()),
-                       ("committor", committor_output(wd).exists())):
-        click.echo(f"  {'[x]' if done else '[ ]'} {name}")
+    click.echo(f"  {'[x]' if _done(wd, 'umbrella', cfg) else '[ ]'} umbrella")
+    click.echo(f"  {'[x]' if _done(wd, 'committor') else '[ ]'} committor")  # existence-only (manual step)
 
 
-# per-stage subcommands (each runs just that stage)
+# per-stage subcommands (each runs just that stage; idempotent unless --force)
 for _stage in ("minimize", "equilibrate", "release", "swarm"):
     def _make(stage):
         @click.option("-c", "--config", "config", required=True)
         @click.option("-w", "--workdir", default=None)
-        @click.option("--force", is_flag=True)
+        @click.option("--force", is_flag=True, help="rerun even if up to date")
         def _cmd(config, workdir, force):
-            _drive(config, workdir, stage, stage, force, True)
+            from .config import load_config
+            from .pipeline import run_single_stage
+            cfg = load_config(config)
+            wd = workdir or cfg["_root"]
+            st = run_single_stage(cfg, wd, stage, force=force, logger=click.echo)
+            click.echo(f"[fescout] status: {st}")
         _cmd.__name__ = stage
-        _cmd.__doc__ = f"Run only the {stage} stage."
+        _cmd.__doc__ = f"Run only the {stage} stage (idempotent unless --force)."
         return _cmd
     main.command(name=_stage)(_make(_stage))
 
