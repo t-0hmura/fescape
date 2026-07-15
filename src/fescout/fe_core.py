@@ -19,8 +19,8 @@ def run_production_fes(cfg: dict, outdir, cvset, string, engine, init_states,
     """Umbrella-sample `string` (recording), build the MBAR PMF, extract TS structure(s), save artifacts.
 
     Returns {fes, recording, ts, barrier_kcal}."""
-    from swarmfes import fes as fesmod, analysis
-    from swarmfes.recorder import TrajectoryRecorder
+    from fescout import fes as fesmod, analysis
+    from fescout.recorder import TrajectoryRecorder
     from .tsextract import extract_ts
 
     out = Path(outdir)

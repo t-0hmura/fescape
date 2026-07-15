@@ -5,7 +5,7 @@
 Automated **reaction free-energy pipeline**: given two **MD-ready** endpoint structures (reactant &
 product — H added, periodic solvent box + AMBER topology already built by you), it runs MM
 **minimize → equilibrate → restraint-release** and then an **ML/MM swarm-string** free-energy calculation
-via the [`swarmfes`](https://github.com/t-0hmura/swarmfes) library, producing the reaction FES/PMF.
+via its built-in swarm-string / FES engine, producing the reaction FES/PMF.
 
 Everything runs in the full periodic solvent box with PME; nothing is frozen (equilibration uses harmonic
 positional *restraints*, released before the production/ML/MM stages). The stage-orchestration design
@@ -23,7 +23,7 @@ production steps and extract the TS structure(s) at the PMF barrier; `ts` valida
 | `fescout umbrella`  | PMF along a **fixed** reaction coordinate you define in CV space (`reaction_path.segments`; one segment = concerted, several = multi-step). No path optimization. |
 | `fescout ts`        | **Committor (pB)** validation of the extracted TS: shoot unbiased trajectories, classify into the R/P basins (`committor.basin_R/basin_P`); `n_shot_points>1` gives the committor distribution. |
 
-See `docs/DESIGN.md`. The MM prep delegates to OpenMM; the FES methods delegate to swarmfes
+See `docs/DESIGN.md`. The MM prep and the FES methods both run on OpenMM (SMwST + umbrella/MBAR built in)
 (SMwST + umbrella/MBAR).
 
 > **Choosing `intermediates` / `reaction_path`.** The initial path follows your CV waypoints / intermediate
@@ -35,8 +35,8 @@ See `docs/DESIGN.md`. The MM prep delegates to OpenMM; the FES methods delegate 
 
 ## Install
 
-fescout runs in a swarmfes conda env (it depends on swarmfes + OpenMM). Create the swarmfes env
-(`environment.yml` for MACE, `environment-uma.yml` for UMA — see the swarmfes repo), then:
+fescout runs in a conda env carrying OpenMM + a MACE/UMA backend. Create it
+(`environment.yml` for MACE, `environment-uma.yml` for UMA), then:
 
 ```bash
 pip install git+https://github.com/t-0hmura/fescout.git

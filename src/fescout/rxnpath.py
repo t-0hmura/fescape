@@ -22,7 +22,7 @@ import numpy as np
 def build_fixed_string(reaction_path: dict, periods, z_react: Optional[np.ndarray] = None,
                        z_prod: Optional[np.ndarray] = None):
     """Return (String, segment_bounds). segment_bounds[i] = index one past the last image of segment i."""
-    from swarmfes.string import String
+    from fescout.string import String
 
     segments = (reaction_path or {}).get("segments")
     if not segments:
@@ -78,8 +78,8 @@ def initial_string_from_structures(struct_paths: List[str], cvset, topology: str
     piecewise-linear (periodic-aware) path through the anchors. SMwST then optimizes from this guess —
     intermediate structures give a much better start for a multi-step reaction than a straight R->P line.
     """
-    from swarmfes.config import read_positions_ang
-    from swarmfes.string import String
+    from fescout.cvsetup import read_positions_ang
+    from fescout.string import String
 
     anchors = np.array([cvset.value(read_positions_ang(p, topology)) for p in struct_paths], float)
     if anchors.shape[0] < 2:

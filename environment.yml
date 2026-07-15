@@ -1,4 +1,33 @@
-# fescout has no separate environment: it runs inside the swarmfes conda env (which carries OpenMM +
-# the ML backend). Create the swarmfes env from the swarmfes repo (environment.yml for MACE, or
-# environment-uma.yml for UMA), activate it, then `pip install -e .` (or pip install from GitHub).
-# fescout's own pure deps (click, pyyaml, jinja2, numpy) are pulled by pip install.
+# Reproducible conda environment for fescout (the heavy MD/ML GPU stack).
+#   conda env create -f environment.yml && conda activate fescout
+#
+# This is the MACE backend environment. The UMA backend needs a SEPARATE env (environment-uma.yml):
+# fairchem-core pulls e3nn 0.6 + torch cu128, which breaks MACE-OFF model loading (MACE needs e3nn 0.4),
+# so MACE and UMA cannot share one env. Pick the env for the backend you want.
+#
+# The conda-forge CUDA 12.9 stack ships cubins/PTX for sm_86 (RTX3090), sm_90 (H100) and sm_120
+# (RTX5080 Blackwell), so the OpenMM CUDA platform runs natively wherever the driver is CUDA >= 12.9
+# (verified on a Blackwell RTX5080, driver 595). On an older driver (RTX3090 / CUDA 12.7) the engine
+# falls back to the OpenMM OpenCL platform automatically (engine.platform: auto). Use engine.precision:
+# fp64 for stability — fp32/mixed precision NaNs the ML/MM MD on both CUDA and OpenCL.
+name: fescout
+channels: [conda-forge]
+dependencies:
+  - python=3.12
+  - cuda-version=12.9          # pins the matching openmm + pytorch CUDA builds
+  - openmm=8.5.2
+  - pytorch=2.12.*=cuda129*    # cubins: sm_86/90/100/120 + compute_120 PTX
+  - pymbar=4.*
+  - parmed=4.*
+  - ase=3.*
+  - numpy>=1.23
+  - scipy>=1.9
+  - click>=8.1
+  - pyyaml>=6.0
+  - matplotlib-base>=3.6
+  - pip
+  - pip:
+      - mace-torch>=0.3.8       # MACE backend (not on conda-forge); pins e3nn 0.4 (do NOT add fairchem here)
+      # openmm-ml provides the MACE PythonForce path; pin the commit used in validation:
+      - "git+https://github.com/openmm/openmm-ml.git@d50a6d5394c61f5e6e0c722ec9a6d08e61764b0d"
+      - -e .                    # swarmfes itself

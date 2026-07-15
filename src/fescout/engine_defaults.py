@@ -1,0 +1,82 @@
+"""Single source of truth for the ML/MM engine + SMwST/swarm/FES default parameter dictionaries.
+
+Every default lives here once and is merged with the YAML config and explicit overrides
+(defaults < YAML < CLI).
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, Optional
+
+# --- String method with swarms of trajectories -------------------------------------------------
+SMWST_KW: Dict[str, Any] = {
+    "n_images": 20,          # M: number of string images (incl. the two fixed end points)
+    "n_iterations": 100,     # max SMwST iterations
+    "fix_endpoints": True,    # hold the reactant/product images at their initial CV values
+    "update_perp_only": True,  # move images by the perpendicular drift only (tangential = reparam's job);
+                               # the canonical finite-T string update, prevents images sliding off-path
+    "smooth_param": 0.1,      # a in z' = (a/2) z_{i-1} + (1-a) z_i + (a/2) z_{i+1}
+    "reparametrize": True,    # redistribute images to equal arc length each iteration
+    "converge_rms_cv": 0.02,  # convergence: RMS image displacement in CV units (Å / rad) per iteration
+    "converge_patience": 3,   # require this many consecutive iterations below the threshold
+    "checkpoint_every": 1,    # save string_iter_XXX.npy every N iterations
+    "seed": 20240601,         # base RNG seed (per-swarm seeds derive from this + indices)
+}
+
+# --- Swarm of trajectories ---------------------------------------------------------------------
+SWARM_KW: Dict[str, Any] = {
+    "n_swarm": 20,           # trajectories launched per image per iteration
+    "swarm_steps": 10,       # unbiased MD steps per swarm trajectory (~20 fs at 2 fs)
+    "equil_steps": 1000,     # restrained equilibration steps per image per iteration (~2 ps at 2 fs)
+    "drift_clip": None,      # optional max |drift| per CV (Å/rad) to reject blown-up swarms; None = off
+    "minimize_steps": 0,     # initial energy-minimize before the chained string equilibration; 0 => engine default
+}
+
+# --- MD engine (OpenMM NNP/MM) -----------------------------------------------------------------
+ENGINE_KW: Dict[str, Any] = {
+    "backend": "openmm",
+    "mlip": "mace",          # "mace" | "uma"  (both via openmm-ml's per-step PythonForce callback)
+    "ml_model": None,        # backend-specific model name; None => backend default (mace-off23-small / uma-s-1p1)
+    "charge": 0,             # ML-region total charge (UMA)
+    "spin": 1,               # ML-region spin multiplicity (UMA)
+    "task": "omol",          # UMA task head
+    "precision": "fp32",     # "fp32" | "fp64" (OpenMM integration precision; fp64 stabilises the OpenCL platform)
+    "device": "auto",        # "auto" | "cuda" | "cpu" (MLIP torch device)
+    "platform": "auto",      # OpenMM platform: "auto" (CUDA->OpenCL->CPU) | "CUDA" | "OpenCL" | "CPU".
+                             # auto falls back to OpenCL at Context creation when the CUDA driver is older
+                             # than the conda CUDA toolkit (CUDA_ERROR_UNSUPPORTED_PTX_VERSION); set
+                             # "OpenCL" explicitly (with precision fp64) on such GPUs (e.g. an RTX 3090
+                             # whose CUDA driver predates the conda CUDA toolkit).
+    "timestep_fs": 1.0,      # ML/MM MD default = 1 fs. createMixedSystem removes the ML region's internal
+                             # MM bonds, so HBonds constraints no longer hold its hydrogens; at 2 fs those
+                             # unconstrained ML H-stretches can blow up (Particle coordinate is NaN). 1 fs
+                             # is what every validated config uses; raise it only if the ML region has no H.
+    "temperature_K": 300.0,
+    "friction_per_ps": 1.0,  # LangevinMiddle friction
+    "nonbonded_cutoff_nm": 1.0,  # PME real-space cutoff. ML/MM MD is ALWAYS a periodic PME box (no cluster/droplet).
+    "constraints": "HBonds",  # OpenMM constraint preset
+    "minimize_steps": 200,
+}
+
+# --- Free energy estimation --------------------------------------------------------------------
+FES_KW: Dict[str, Any] = {
+    "estimator": "mbar",     # "mbar" (umbrella along string) | "meanforce" (TI along string)
+    "window_force": 20.0,    # umbrella force constant (kcal/mol/Å^2 for distance CVs)
+    "window_steps": 100000,  # production steps per umbrella window (~0.2 ns at 2 fs)
+    "window_equil_steps": 10000,
+    "pcv_lambda": None,      # path-CV smoothing lambda; None => auto = 1/(mean inter-image dist)^2
+    "n_bins_s": 50,          # bins along the path progress coordinate s in [0,1]
+    "temperature_K": 300.0,
+    "record_stride": 0,      # if >0 (and a recorder is supplied), record energy+CV+coords every N steps
+}
+
+
+def merged(base: Dict[str, Any], *overrides: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Return ``base`` updated by each non-None override dict (shallow)."""
+    out = dict(base)
+    for ov in overrides:
+        if not ov:
+            continue
+        for k, v in ov.items():
+            if v is not None:
+                out[k] = v
+    return out

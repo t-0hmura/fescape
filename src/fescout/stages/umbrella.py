@@ -21,9 +21,9 @@ def umbrella_output(workdir: Path) -> Path:
 
 
 def run_umbrella_method(cfg: dict, workdir: Path, do_fes: bool = True, logger=print) -> Path:
-    from swarmfes.config import build_cvset, read_positions_ang
-    from swarmfes.smwst import SMwSTRunner
-    from swarmfes.engines.openmm_nnpmm import OpenMMEngine
+    from fescout.cvsetup import build_cvset, read_positions_ang
+    from fescout.smwst import SMwSTRunner
+    from fescout.engines.openmm_nnpmm import OpenMMEngine
 
     rel_r = str(release_output(workdir, "R"))
     rel_p = str(release_output(workdir, "P"))

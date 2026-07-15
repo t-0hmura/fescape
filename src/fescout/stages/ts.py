@@ -50,8 +50,8 @@ def _locate_ts(workdir: Path, cfg: dict) -> List[Path]:
 
 
 def run_committor_stage(cfg: dict, workdir: Path, logger=print) -> Path:
-    from swarmfes.config import build_cvset, read_positions_ang
-    from swarmfes.engines.openmm_nnpmm import OpenMMEngine
+    from fescout.cvsetup import build_cvset, read_positions_ang
+    from fescout.engines.openmm_nnpmm import OpenMMEngine
 
     ts_files = _locate_ts(Path(workdir), cfg)
     if not ts_files:

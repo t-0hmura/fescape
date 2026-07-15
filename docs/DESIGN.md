@@ -1,8 +1,8 @@
 # FEScout — design
 
 An automated pipeline that takes **two MD-ready endpoint structures** (reactant & product) and produces a
-**reaction free-energy surface / PMF** via ML/MM swarm-string MD. It is the application layer over the
-[`swarmfes`](https://github.com/t-0hmura/swarmfes) library (which provides the SMwST + FES method).
+**reaction free-energy surface / PMF** via ML/MM swarm-string MD. It builds on its own SMwST + FES engine
+(CV, string, swarm-of-trajectories, umbrella/MBAR) driving an OpenMM ML/MM backend.
 
 ## Input contract (the user's preprocessing)
 
@@ -30,7 +30,7 @@ MM_PREP = ["minimize", "equilibrate", "release"]   # shared, idempotent
 The MM prep (pure OpenMM, no ML) is shared by three reaction free-energy **methods**, selected by command:
 
 ```
-fescout string   -> d_swarm/      SMwST optimizes the path, then umbrella/MBAR (swarmfes). Optional
+fescout string   -> d_swarm/      SMwST optimizes the path, then umbrella/MBAR (built in). Optional
                                    `intermediates:` give an initial path through several structures.
 fescout umbrella -> d_umbrella/    umbrella/MBAR along a USER-FIXED reaction coordinate (reaction_path,
                                    CV space). single segment = concerted, several = multi-step. No SMwST.
@@ -39,7 +39,7 @@ fescout ts       -> d_committor/   committor (pB): shoot unbiased trajectories f
 ```
 
 - `string`/`umbrella` record energy + structure every `record_stride` production steps
-  (`swarmfes.TrajectoryRecorder` -> AMBER NetCDF + npz) and extract the TS structure(s) at the PMF
+  (the built-in `TrajectoryRecorder` -> AMBER NetCDF + npz) and extract the TS structure(s) at the PMF
   barrier(s) (`tsextract`, one `ts_k.rst7` per barrier for multi-step). `ts` reads those + shoots.
 - The FES tail (record -> umbrella/MBAR -> TS extraction) is shared by `string` and `umbrella` in
   `fe_core.run_production_fes`; they differ only in how the window string is produced (SMwST vs fixed RC).
@@ -58,8 +58,8 @@ pattern. (An HPC `submit`/`sites` renderer is a possible future addition, not cu
 topology: system.prmtop
 reactant: reactant.rst7
 product:  product.rst7
-ml_region: [ ... ]          # 0-based indices of the reactive region (swarmfes ml_region)
-cvs: [ ... ]                # swarmfes CV specs (distance / distance_difference / torsion)
+ml_region: [ ... ]          # 0-based indices of the reactive region
+cvs: [ ... ]                # CV specs (distance / distance_difference / torsion)
 restraint_force_k: 60.0     # swarm CV restraint
 md:
   minimize:    {steps: 5000}
@@ -86,12 +86,12 @@ committor:
   n_shot_points: 1            # >1 -> committor distribution over near-barrier frames
 ```
 
-`engine`/`smwst`/`swarm`/`fes` blocks are passed straight to swarmfes. fescout owns `md.*` (the MM prep),
+`engine`/`smwst`/`swarm`/`fes` blocks are passed straight to the SMwST/FES engine core. fescout owns `md.*` (the MM prep),
 `reaction_path`/`committor`/`intermediates`/`record_stride`, and the orchestration.
 
 ## Status
 
 Implemented + validated on alanine (CPU): MM prep (minimize/equilibrate/release) + three reaction-FES
 methods (`string`, `umbrella`, `ts`) with per-step recording and TS extraction. umbrella PMF + TS
-extraction + committor (single pB and distribution) verified end to end. Independent private repo; depends
-on swarmfes. Runs in the swarmfes conda env (MACE) or swarmfes-uma (UMA).
+extraction + committor (single pB and distribution) verified end to end. Runs in the fescout conda env
+(MACE) or fescout-uma (UMA).

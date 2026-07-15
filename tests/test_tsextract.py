@@ -1,4 +1,4 @@
-"""Barrier-finding logic for TS extraction (pure numpy / scipy — no swarmfes/OpenMM/parmed needed).
+"""Barrier-finding logic for TS extraction (pure numpy / scipy — no OpenMM/parmed needed).
 
 Covers the segment-split off-by-one, the reactant-side-basin barrier reference, and the peak-detection
 multi-TS path for a freely optimized `string`.

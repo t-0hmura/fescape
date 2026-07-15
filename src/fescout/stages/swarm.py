@@ -20,11 +20,11 @@ def swarm_output(workdir: Path) -> Path:
 
 
 def run_swarm(cfg: dict, workdir: Path, do_fes: bool = True, logger=print) -> Path:
-    from swarmfes.config import build_cvset, read_positions_ang
-    from swarmfes.string import String
-    from swarmfes.smwst import SMwSTRunner
-    from swarmfes.engines.openmm_nnpmm import OpenMMEngine
-    from swarmfes import analysis
+    from fescout.cvsetup import build_cvset, read_positions_ang
+    from fescout.string import String
+    from fescout.smwst import SMwSTRunner
+    from fescout.engines.openmm_nnpmm import OpenMMEngine
+    from fescout import analysis
 
     rel_r = str(release_output(workdir, "R"))
     rel_p = str(release_output(workdir, "P"))

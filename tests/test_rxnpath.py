@@ -1,8 +1,8 @@
-"""Fixed reaction-coordinate path builder (uses swarmfes.String — skipped where swarmfes is absent)."""
+"""Fixed reaction-coordinate path builder (uses fescout.String)."""
 import numpy as np
 import pytest
 
-pytest.importorskip("swarmfes")
+pytest.importorskip('fescout')
 
 from fescout.rxnpath import build_fixed_string
 
@@ -63,14 +63,14 @@ def test_build_fixed_string_periodic_shortest_path():
 
 
 def test_initial_string_from_structures(monkeypatch):
-    from swarmfes.cv import CollectiveVariable, CVSet
+    from fescout.cv import CollectiveVariable, CVSet
     import fescout.rxnpath as rx
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="d")])
     # 3 structures with CV (the 0-1 distance) = 1.0, 2.0, 3.0
     coords = {"R": np.array([[0, 0, 0], [1.0, 0, 0]]),
               "I": np.array([[0, 0, 0], [2.0, 0, 0]]),
               "P": np.array([[0, 0, 0], [3.0, 0, 0]])}
-    monkeypatch.setattr("swarmfes.config.read_positions_ang", lambda path, top: coords[path])
+    monkeypatch.setattr("fescout.cvsetup.read_positions_ang", lambda path, top: coords[path])
     string = rx.initial_string_from_structures(["R", "I", "P"], cvset, "top.prmtop", n_images=5)
     assert string.images.shape == (5, 1)
     assert np.isclose(string.images[0, 0], 1.0) and np.isclose(string.images[-1, 0], 3.0)

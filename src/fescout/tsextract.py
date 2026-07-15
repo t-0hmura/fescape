@@ -31,7 +31,7 @@ TS_META = "ts_meta.json"
 
 def frame_s(rec_summary: dict, fes_result: dict, string, cvset) -> np.ndarray:
     """Path coordinate s in [0,1] for every recorded frame (uses the PMF's path-CV lambda)."""
-    from swarmfes.fes import path_cv, auto_lambda
+    from fescout.fes import path_cv, auto_lambda
     cv = np.load(rec_summary["npz"])["cv"]                      # (n_frames, nCV)
     lam = fes_result.get("lambda") or auto_lambda(string)
     s_frames, _ = path_cv(cv, string.images, lam, cvset)
@@ -144,8 +144,8 @@ def select_shooting_points(method_dir, prefix: str, cvset, n_points: int,
     the global PMF maximum. Reads the method's recording (``<prefix>.nc`` + ``.npz``), projects every
     recorded frame onto s, and returns up to ``n_points`` frames within ``tol`` of ``barrier_s`` (falling
     back to the closest frames if none are within tol)."""
-    from swarmfes.fes import path_cv, auto_lambda
-    from swarmfes.string import String
+    from fescout.fes import path_cv, auto_lambda
+    from fescout.string import String
 
     md = Path(method_dir)
     nc = md / f"{prefix}.nc"

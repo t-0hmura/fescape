@@ -1,4 +1,4 @@
-"""Committor basin logic (pure) + shooting on the MockEngine (needs swarmfes)."""
+"""Committor basin logic (pure) + shooting on the MockEngine."""
 import numpy as np
 import pytest
 
@@ -36,9 +36,9 @@ def test_shoot_committor_rejects_nonpositive_check_every():
 
 
 def test_shoot_committor_rejects_overlapping_basins():
-    pytest.importorskip("swarmfes")
-    from swarmfes.cv import CollectiveVariable, CVSet
-    from swarmfes.engines.mock import MockEngine, double_well
+    pytest.importorskip('fescout')
+    from fescout.cv import CollectiveVariable, CVSet
+    from fescout.engines.mock import MockEngine, double_well
     from fescout.committor import shoot_committor
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
     eng = MockEngine(cvset, potential=double_well(4.0), z0=np.array([0.0]), dt=5e-3)
@@ -50,9 +50,9 @@ def test_shoot_committor_rejects_overlapping_basins():
 
 
 def test_shoot_commits_to_starting_basin():
-    pytest.importorskip("swarmfes")
-    from swarmfes.cv import CollectiveVariable, CVSet
-    from swarmfes.engines.mock import MockEngine, double_well
+    pytest.importorskip('fescout')
+    from fescout.cv import CollectiveVariable, CVSet
+    from fescout.engines.mock import MockEngine, double_well
     from fescout.committor import shoot_committor
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
     eng = MockEngine(cvset, potential=double_well(5.0), z0=np.array([1.0]), dt=5e-3)
@@ -64,9 +64,9 @@ def test_shoot_commits_to_starting_basin():
 
 
 def test_committor_balanced_at_symmetric_barrier():
-    pytest.importorskip("swarmfes")
-    from swarmfes.cv import CollectiveVariable, CVSet
-    from swarmfes.engines.mock import MockEngine, double_well
+    pytest.importorskip('fescout')
+    from fescout.cv import CollectiveVariable, CVSet
+    from fescout.engines.mock import MockEngine, double_well
     from fescout.committor import shoot_committor
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
     eng = MockEngine(cvset, potential=double_well(4.0), z0=np.array([0.0]), dt=5e-3)
@@ -79,9 +79,9 @@ def test_committor_balanced_at_symmetric_barrier():
 
 
 def test_committor_distribution_spans_basins():
-    pytest.importorskip("swarmfes")
-    from swarmfes.cv import CollectiveVariable, CVSet
-    from swarmfes.engines.mock import MockEngine, double_well
+    pytest.importorskip('fescout')
+    from fescout.cv import CollectiveVariable, CVSet
+    from fescout.engines.mock import MockEngine, double_well
     from fescout.committor import committor_distribution
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
     eng = MockEngine(cvset, potential=double_well(4.0), dt=5e-3)

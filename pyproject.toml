@@ -17,17 +17,18 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Chemistry",
 ]
 
-# The MD/ML stack (OpenMM + swarmfes + parmed) comes from the swarmfes conda env (environment.yml).
-# fescout's own hard deps are just the thin orchestration layer.
+# The heavy MD/ML stack (OpenMM + openmm-ml + parmed + pymbar + a MACE/UMA backend) comes from the conda
+# env (environment.yml) and is imported lazily; fescout's own hard deps are just the thin CPU layer.
 dependencies = [
-    "swarmfes",
     "numpy>=1.23",
+    "scipy>=1.9",
     "click>=8.1",
     "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]
+mace = ["mace-torch>=0.3.8"]   # MACE backend (pip); openmm-ml/openmm come from the conda env
 
 [project.scripts]
 fescout = "fescout.cli:main"
