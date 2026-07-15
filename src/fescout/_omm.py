@@ -122,6 +122,22 @@ def add_distance_restraints(system, ref_positions_ang: np.ndarray, restraints):
     return f
 
 
+def apply_prep_holds(system, ref_positions_ang, ml_atoms, md_cfg: dict):
+    """Hold the reactive region during MM prep so only the solvent/environment relaxes. Default = FREEZE
+    the ml_region (particle mass 0): the reactant's not-yet-formed bond sits at the MM equilibrium length,
+    and the MM bonded force (~hundreds of kcal/mol/Ang^2) overpowers any soft restraint, so freezing is the
+    only thing that actually holds the reactive geometry. Set ``md.freeze_ml_region: false`` for a soft
+    positional restraint (``md.ml_restraint_k``) instead. Optional ``md.restraints`` distance restraints are
+    always applied. MM PREP ONLY — the FES production never freezes anything."""
+    ml_atoms = [int(a) for a in (ml_atoms or [])]
+    if md_cfg.get("freeze_ml_region", True):
+        for i in ml_atoms:
+            system.setParticleMass(i, 0.0)
+    else:
+        add_ml_restraint(system, ref_positions_ang, ml_atoms, float(md_cfg.get("ml_restraint_k", 10.0)))
+    add_distance_restraints(system, ref_positions_ang, md_cfg.get("restraints"))
+
+
 def build_context(system, md_cfg: dict, platform: str = "auto", precision: str = "fp64"):
     """Create a LangevinMiddle Context, trying CUDA->OpenCL->CPU (fallback wraps Context creation)."""
     mm, app, unit = _omm()

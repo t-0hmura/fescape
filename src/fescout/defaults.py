@@ -30,8 +30,11 @@ MD_KW: Dict[str, Any] = {
     # equilibration positional-restraint selection: "solute_heavy" (all non-solvent heavy atoms;
     # "protein_heavy" is a kept alias for the same selection) or "none" (unrestrained equilibration).
     "restraint_mask": "solute_heavy",
-    # positional restraint (kcal/mol/Ang^2) holding the ML/reactive region at its input geometry through
-    # ALL of MM prep, so the MM force field cannot collapse a reactant's not-yet-formed bond. 0 = off.
+    # FREEZE the ML/reactive region (particle mass 0) through ALL of MM prep so only the solvent relaxes.
+    # This is what actually holds a reactant's not-yet-formed bond — the MM bonded force overpowers any soft
+    # restraint. MM PREP ONLY (the FES never freezes). Set false to use the soft ml_restraint_k instead.
+    "freeze_ml_region": True,
+    # soft positional restraint (kcal/mol/Ang^2) used only when freeze_ml_region is false.
     "ml_restraint_k": 10.0,
     # optional harmonic distance restraints during MM prep: [{atoms: [i, j], k: <kcal/mol/Ang^2>, r0: opt}]
     # r0 defaults to each endpoint's own input distance (reactant holds its value, product holds its own).

@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .._omm import (make_system, build_context, set_positions, save_rst7, input_box, _omm,
-                    add_ml_restraint, add_distance_restraints)
+                    apply_prep_holds)
 
 
 def min_output(workdir: Path, endpoint: str) -> Path:
@@ -28,9 +28,7 @@ def run_minimize(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Path:
     # HOLD the reactive region (+ any user distance restraints) at the input geometry so minimization
     # relaxes only the solvent/environment, not the (MM-unrepresentable) reactant/product bonding.
     ref_ang = np.asarray(inp.positions.value_in_unit(unit.angstrom))
-    add_ml_restraint(system, ref_ang, [int(a) for a in cfg.get("ml_region", [])],
-                     float(md.get("ml_restraint_k", 10.0)))
-    add_distance_restraints(system, ref_ang, md.get("restraints"))
+    apply_prep_holds(system, ref_ang, cfg.get("ml_region"), md)
     ctx, integ, plat = build_context(system, md, cfg["engine"]["platform"], cfg["engine"]["precision"])
     logger(f"[minimize {endpoint}] platform={plat}")
     set_positions(ctx, inp.positions, box)

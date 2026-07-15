@@ -6,8 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .._omm import (make_system, build_context, set_positions, save_rst7, _omm,
-                    add_ml_restraint, add_distance_restraints)
+from .._omm import make_system, build_context, set_positions, save_rst7, _omm, apply_prep_holds
 from .equilibrate import eq_output
 
 
@@ -35,9 +34,7 @@ def run_release(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Path:
     # hold the reactive region (+ any user distance restraints) so the unrestrained NPT relaxes only the
     # solvent, not the reactive geometry (release was the main endpoint-drift source without this)
     ref_ang = np.asarray(inp.positions.value_in_unit(unit.angstrom))
-    add_ml_restraint(system, ref_ang, [int(a) for a in cfg.get("ml_region", [])],
-                     float(md.get("ml_restraint_k", 10.0)))
-    add_distance_restraints(system, ref_ang, md.get("restraints"))
+    apply_prep_holds(system, ref_ang, cfg.get("ml_region"), md)
     md_dt = dict(md); md_dt["timestep_fs"] = dt
     ctx, integ, plat = build_context(system, md_dt, cfg["engine"]["platform"], cfg["engine"]["precision"])
     logger(f"[release {endpoint}] platform={plat}, {rel['ps']} ps unrestrained NPT")

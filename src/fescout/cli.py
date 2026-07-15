@@ -23,8 +23,8 @@ md:                            # MM endpoint prep (OpenMM, full PME box, nothing
   minimize:    {steps: 5000}
   equilibrate: {nvt_ps: 50, restraint_weights: [10,10,5,2,1,0.5,0.2,0.1], per_stage_ps: 25}
   release:     {ps: 200}
-  ml_restraint_k: 10.0         # hold the reactive (ml_region) geometry through MM prep (0 = off)
-  # restraints: [{atoms: [10, 25], k: 20.0}]   # optional: hold a forming/breaking bond during MM prep
+  freeze_ml_region: true       # freeze the reactive (ml_region) geometry through MM prep (only solvent relaxes)
+  # restraints: [{atoms: [10, 25], k: 20.0}]   # optional: also pin a forming/breaking bond during MM prep
 
 engine: {mlip: mace, ml_model: mace-off23-small, precision: fp64, platform: auto, timestep_fs: 1.0, temperature_K: 300}
 smwst:  {n_images: 16, n_iterations: 60}            # `string` method only
