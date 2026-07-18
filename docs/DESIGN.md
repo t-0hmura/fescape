@@ -92,7 +92,7 @@ committor:
 ## Backends (`fescout/backends.py`)
 
 Every ML backend is built as an **energy+forces ASE calculator** and driven inside the periodic OpenMM box
-through openmm-ml's `'ase'` MLPotential — a per-step `PythonForce` that sets the ML-region positions/cell,
+through fescout's own per-step `openmm.PythonForce` (fescout.mlmm) that sets the ML-region positions/cell,
 calls `get_potential_energy`/`get_forces`, and (once) writes `engine.charge`/`spin` onto `atoms.info`, which
 each model reads at evaluation time. So a backend only needs energy + forces; the Hessian / freeze / pysis
 machinery of `pdb2reaction`'s backends is a TS-path concern and is dropped here. `backends.py` mirrors
@@ -114,22 +114,22 @@ is in domain — unlike neutral-organic MACE-OFF. Two decoupled precision axes:
 - `md_precision` — OpenMM **platform** precision; `auto` = `double` for ML/MM (mixed/single NaN the ML/MM MD),
   `mixed` for a pure `mm` run.
 
-`mlip: mm` skips the ML potential entirely (`createMixedSystem` is not called), running the whole box at the
+`mlip: mm` skips the ML potential entirely (no ML PythonForce is added), running the whole box at the
 AMBER (MM) level — for a system too large for an ML region, or a purely conformational FES along the CVs.
 The MM topology is fixed, so it cannot make or break a bond. `ml_region` is then optional.
 
 `backends.py` keeps every torch/mace/fairchem/orb import inside the per-backend builder, so the module (and
 the `resolve_*` logic the CPU tests cover) imports under the thin CI environment.
 
-**Per-step cost.** Profiling the real ML/MM step (openmm-ml 'ase' + createMixedSystem, 24-atom ML region in
+**Per-step cost.** Profiling the real ML/MM step (the per-step PythonForce + carve_mm_system, 24-atom ML region in
 a 9651-atom PME box, OpenCL) shows the **MLIP forward dominates (~90–95 % of the step); the PythonForce
 bridge + MM box is only ~5–9 %** — so bridge micro-optimization is not worthwhile, and the lever is the
 model dtype. **fp32 vs fp64**: MACE-OMOL 71→43 ms/step (~1.6×), ORB 52→22 ms/step (~2.3×); UMA already fp32.
 Since fescout runs no finite-difference Hessian, **fp32 is the default** (`precision: auto`), with `md_precision`
 staying double; `precision: fp64` is the opt-in. cuequivariance can accelerate MACE's e3nn tensor products but its benefit on a
 small (24-atom) fp64 region is uncertain (small graphs can even regress), so it is not enabled by default.
-There is no faster charge-aware route: the fast native openmm-ml MACE path (openmm-torch TorchForce) does not
-pass charge/spin, so a charged active site requires the per-step 'ase' bridge.
+There is no faster charge-aware route: the native openmm-torch TorchForce MACE path does not pass charge/spin,
+so a charged active site requires the per-step PythonForce bridge.
 
 ## Status
 

@@ -1,16 +1,15 @@
 """OpenMM NNP/MM engine.
 
-ML/MM molecular dynamics in a **periodic solvent box** (PME), nothing frozen — the finite-temperature
-counterpart to a 0 K frozen ONIOM cluster. The MM subsystem (AMBER prmtop) runs on OpenMM with PME; the
-ML potential replaces the MM description of the reactive region via openmm-ml's ``createMixedSystem``
-(removes the ML region's internal MM terms, keeps ML-MM interactions at MM level = mechanical embedding,
-the NNP/MM scheme of Galvelis et al. 2023). Both MACE and UMA run through openmm-ml's per-step
-``PythonForce`` callback (no TorchScript / NNPOps). CV restraints are OpenMM custom forces with global
+ML/MM molecular dynamics in a **periodic solvent box** (PME), nothing frozen. The MM subsystem (AMBER
+prmtop) runs on OpenMM with PME; fescout's own additive mechanical-embedding engine (fescout.mlmm) supplies
+E_ML + E_MM + E_ML-MM — ``carve_mm_system`` removes the ML region's internal MM terms and excludes ML-ML
+nonbonded (keeping the ML-MM coupling at MM level), and a per-step ``openmm.PythonForce`` adds E_ML from the
+backend MLIP (no openmm-ml, no TorchScript / NNPOps). CV restraints are OpenMM custom forces with global
 parameters updated per iteration (no system rebuild).
 
-All heavy imports (openmm, openmm-ml, torch, fairchem) are local so the rest of fescout imports without
-them. Unit bridge: OpenMM uses nm / kJ/mol; the swarmfes algorithm uses Angstrom (distance CVs), radian
-(torsion CVs) and kcal/mol force constants.
+All heavy imports (openmm, torch, fairchem) are local so the rest of fescout imports without them. Unit
+bridge: OpenMM uses nm / kJ/mol; the swarmfes algorithm uses Angstrom (distance CVs), radian (torsion CVs)
+and kcal/mol force constants.
 """
 from __future__ import annotations
 
@@ -140,33 +139,20 @@ class OpenMMEngine(MDEngine):
             # large for an ML region, or a purely conformational free energy along the CVs. The MM
             # topology is fixed, so an 'mm' run cannot make or break a bond.
             return mm_system
-        from openmmml import MLPotential
-        # All ML backends (MACE-OMOL / UMA / ORB) are built as an energy+forces ASE calculator and run
-        # through openmm-ml's 'ase' MLPotential (a per-step PythonForce). openmm-ml writes the info= entries
-        # onto atoms.info once (they persist across steps); MACE-OMOL / ORB / fairchem-UMA each read
-        # atoms.info['charge'/'spin'] at evaluation time. interpolate=False => mechanical embedding.
+        # fescout's own additive mechanical embedding (E_ML + E_MM + E_ML-MM), no openmm-ml. All ML backends
+        # (MACE-OMOL / UMA / ORB) are an energy+forces ASE calculator; carve_mm_system gives E_MM + E_ML-MM
+        # (ML-internal MM terms removed, ML-ML nonbonded excluded) and a per-step PythonForce adds E_ML on the
+        # ML region. Only the ml_atoms are handed to the calc (which carry real elements), so 4-point-water
+        # virtual sites (OPC EPW, element-less) need no special handling.
+        from ..mlmm import build_ml_force, carve_mm_system
         calc = build_ase_calculator(
             mlip, model=self.cfg.get("ml_model"), precision=self.cfg.get("precision", "auto"),
             device=self.cfg.get("device", "auto"), task=self.cfg.get("task", "omol"),
         )
-        potential = MLPotential("ase")
-        info = {"charge": int(self.cfg.get("charge", 0)), "spin": int(self.cfg.get("spin", 1))}
-        # openmm-ml's 'ase' path requires EVERY topology atom to have an element, but 4-point waters
-        # (OPC / TIP4P / TIP5P) carry element-less virtual sites (e.g. OPC's EPW). They are never in the ML
-        # region, so give them a placeholder element for the build only (restored in finally) — the ASE
-        # calculator is built from the ml_atoms alone, which keep their real elements.
-        vsites = [a for a in topology.atoms() if a.element is None]
-        if vsites:
-            from openmm.app.element import Element
-            placeholder = Element.getBySymbol("H")
-            for a in vsites:
-                a.element = placeholder
-        try:
-            return potential.createMixedSystem(topology, mm_system, self.ml_atoms, interpolate=False,
-                                               calculator=calc, info=info)
-        finally:
-            for a in vsites:
-                a.element = None
+        system = carve_mm_system(mm_system, self.ml_atoms)
+        system.addForce(build_ml_force(topology, self.ml_atoms, calc,
+                                       int(self.cfg.get("charge", 0)), int(self.cfg.get("spin", 1))))
+        return system
 
     # --- CV restraint forces ---------------------------------------------------------------------
     def _add_cv_restraints(self, system) -> None:

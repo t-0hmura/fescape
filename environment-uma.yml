@@ -6,7 +6,7 @@
 #   # (or export HF_TOKEN=...) so fairchem can download the UMA weights.
 #
 # OpenMM (with its CUDA 12.9 platform) comes from conda; UMA's torch comes from fairchem via pip. UMA and
-# ORB both run through openmm-ml's per-step 'ase' PythonForce. On an old-driver GPU keep engine.platform:
+# ORB both run through fescout's own per-step PythonForce. On an old-driver GPU keep engine.platform:
 # auto (it probes and falls back to OpenCL); keep engine.md_precision auto (= double for ML/MM).
 name: fescout-uma
 channels: [conda-forge]
@@ -24,7 +24,6 @@ dependencies:
   - matplotlib-base>=3.6
   - pip
   - pip:
-      - "git+https://github.com/openmm/openmm-ml.git@d50a6d5394c61f5e6e0c722ec9a6d08e61764b0d"
       - fairchem-core>=2.0      # UMA backend; pulls its own torch + e3nn 0.6
       - orb-models              # ORB backend; no e3nn dep, co-installs with the e3nn-0.6 fairchem stack
-      - -e .
+      - -e .                    # fescout itself (its own ML/MM engine — no openmm-ml)

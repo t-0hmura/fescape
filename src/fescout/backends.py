@@ -1,11 +1,11 @@
 """ML/MM backend factory for fescout — one energy+forces ASE calculator per backend.
 
 Mirrors pdb2reaction's backend registry (fescout and pdb2reaction are independent repos; this duplication
-is intentional). fescout runs the ML potential inside a periodic OpenMM box through openmm-ml's ``'ase'``
-MLPotential — a per-step ``PythonForce`` that wraps any ASE calculator, sets the ML-region positions and
-cell, calls ``get_potential_energy`` / ``get_forces`` and converts the units. So each backend only needs
-to provide **energy + forces**; the Hessian / pysisyphus / freeze-atom machinery of the p2r backends is a
-TS-path concern and is dropped here.
+is intentional). fescout runs the ML potential inside a periodic OpenMM box through its own per-step
+``openmm.PythonForce`` (fescout.mlmm.build_ml_force) — it wraps any ASE calculator, sets the ML-region
+positions and cell, calls ``get_potential_energy`` / ``get_forces`` and converts the units. So each backend
+only needs to provide **energy + forces**; the Hessian / pysisyphus / freeze-atom machinery of the p2r
+backends is a TS-path concern and is dropped here.
 
 Backends (all OMol25-domain foundation MLIPs, so a charged active site is IN domain — unlike the
 neutral-organic MACE-OFF, whose out-of-domain barriers on the -2 chorismate / +1 SAM systems were the
@@ -122,8 +122,8 @@ def build_ase_calculator(mlip: str, *, model: Optional[str] = None, precision: s
                          device: str = "auto", task: str = "omol"):
     """Return an energy+forces ASE calculator for the ML backend.
 
-    Charge / spin are NOT passed here: openmm-ml's ``'ase'`` MLPotential writes them onto the per-step
-    ``atoms.info`` from its ``info=`` argument, and each calculator (MACE-OMOL, ORB, fairchem UMA) reads
+    Charge / spin are NOT passed here: fescout's ML PythonForce (fescout.mlmm.build_ml_force) writes them
+    onto the per-step ``atoms.info``, and each calculator (MACE-OMOL, ORB, fairchem UMA) reads
     ``atoms.info['charge'] / ['spin']`` at evaluation time.
     """
     m = resolve_mlip(mlip)

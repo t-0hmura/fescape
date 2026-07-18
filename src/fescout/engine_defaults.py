@@ -35,7 +35,7 @@ SWARM_KW: Dict[str, Any] = {
 ENGINE_KW: Dict[str, Any] = {
     "backend": "openmm",
     "mlip": "mace",          # "mace" | "uma" | "orb" | "mm"  (mm = pure MM, no ML potential; the ML backends
-                             # all run through openmm-ml's 'ase' per-step PythonForce — see fescout.backends)
+                             # all run through fescout's own per-step PythonForce — see fescout.mlmm)
     "ml_model": None,        # backend model name; None => backend default (MACE-OMOL-0 / uma-s-1p2 /
                              # orb_v3_conservative_omol). See fescout.backends.DEFAULT_MODEL.
     "charge": 0,             # ML-region TOTAL charge (all ML backends read it via atoms.info; e.g. PRE=-2)
@@ -51,7 +51,7 @@ ENGINE_KW: Dict[str, Any] = {
                              # than the conda CUDA toolkit (CUDA_ERROR_UNSUPPORTED_PTX_VERSION); set
                              # "OpenCL" explicitly (with precision fp64) on such GPUs (e.g. an RTX 3090
                              # whose CUDA driver predates the conda CUDA toolkit).
-    "timestep_fs": 1.0,      # ML/MM MD default = 1 fs. createMixedSystem removes the ML region's internal
+    "timestep_fs": 1.0,      # ML/MM MD default = 1 fs. carve_mm_system removes the ML region's internal
                              # MM bonds, so HBonds constraints no longer hold its hydrogens; at 2 fs those
                              # unconstrained ML H-stretches can blow up (Particle coordinate is NaN). 1 fs
                              # is what every validated config uses; raise it only if the ML region has no H.

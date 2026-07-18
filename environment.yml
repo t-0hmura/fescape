@@ -30,6 +30,4 @@ dependencies:
   - pip:
       - mace-torch>=0.3.8       # MACE backend (not on conda-forge); pins e3nn 0.4.4 (do NOT add fairchem here)
       - orb-models              # ORB backend; no e3nn dep, co-installs with the e3nn-0.4 MACE stack
-      # openmm-ml provides the per-step 'ase' PythonForce path; pin the commit used in validation:
-      - "git+https://github.com/openmm/openmm-ml.git@d50a6d5394c61f5e6e0c722ec9a6d08e61764b0d"
-      - -e .                    # fescout itself
+      - -e .                    # fescout itself (its own ML/MM engine — no openmm-ml)

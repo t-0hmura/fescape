@@ -109,7 +109,7 @@ The `engine`/`smwst`/`swarm`/`fes` blocks are the engine's own parameters; `md.*
 ### Backends
 
 Every ML backend is built as an energy+forces ASE calculator and driven inside the periodic OpenMM box
-through openmm-ml's `'ase'` MLPotential. The model families are the **OMol25-domain** foundation MLIPs, so a
+through fescout's own per-step `openmm.PythonForce`. The model families are the **OMol25-domain** foundation MLIPs, so a
 charged active site (e.g. the −2 chorismate or +1 SAM) is *in domain* — set `engine.charge`/`engine.spin`
 to the ML region's total charge and multiplicity (the model reads them each step via `atoms.info`).
 
@@ -121,7 +121,7 @@ to the ML region's total charge and multiplicity (the model reads them each step
 | `mm` | — (pure MM) | — | — |
 
 - **`precision`** (MLIP model precision): `auto` \| `fp32` \| `fp64`. **`auto` = `fp32` for every backend.**
-  The per-step cost is dominated by the MLIP forward (profiling: the openmm-ml bridge + MM box is only ~5–9 %
+  The per-step cost is dominated by the MLIP forward (profiling: the PythonForce bridge + MM box is only ~5–9 %
   of a step), and **fp32 runs the forward ~1.6× (MACE-OMOL) to ~2.3× (ORB) faster** than fp64 with negligible
   force error (measured: MACE 0.002 %, ORB 0.045 % of the max force). fescout does no finite-difference Hessian
   (the reason `pdb2reaction` keeps MACE/ORB at fp64), so fp32 is the right MD default here. Pass

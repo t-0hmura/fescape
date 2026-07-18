@@ -3,10 +3,10 @@
 Each installed backend is built through ``fescout.backends.build_ase_calculator`` and exercised on a tiny
 molecule to confirm two things the CPU logic tests can't:
 
-  1. the ASE calculator returns FINITE energy + forces through the openmm-ml 'ase' interface it will be
+  1. the ASE calculator returns FINITE energy + forces through the ASE interface fescout's ML PythonForce will
      driven by (``get_potential_energy`` / ``get_forces`` on an ``ase.Atoms``), and
   2. the model actually CONSUMES ``atoms.info['charge'/'spin']`` — energy at charge 0 differs from the same
-     geometry at a different charge. openmm-ml writes exactly these keys onto atoms.info each step, so if a
+     geometry at a different charge. fescout's ML PythonForce writes exactly these keys onto atoms.info each step, so if a
      backend ignored them every "charged active site is in-domain" claim would be false (the whole reason to
      move off neutral-organic MACE-OFF).
 
