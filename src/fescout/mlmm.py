@@ -147,7 +147,16 @@ def build_ml_force(topology, ml_atoms, calc, charge: int = 0, spin: int = 1):
 
     ml_idx = [int(a) for a in ml_atoms]
     by_index = {a.index: a for a in topology.atoms()}
-    ml_numbers = [by_index[i].element.atomic_number for i in ml_idx]  # ML atoms carry real elements
+    # The ML calc runs on REAL atoms only. A 4-point-water virtual site (OPC EPW, element None) in the ML
+    # region is a massless MM point-charge construct, not an atom the MLIP knows — drop it from the calc. It
+    # stays in ml_atoms for carve_mm_system (so its ML-ML nonbonded is still excluded) and simply gets zero
+    # ML force here; OpenMM's virtual-site machinery already ties its position/force to the real O/H.
+    real_ml_idx = [i for i in ml_idx if by_index[i].element is not None]
+    if len(real_ml_idx) < len(ml_idx):
+        warnings.warn(f"{len(ml_idx) - len(real_ml_idx)} ML-region particle(s) are virtual sites (e.g. OPC "
+                      f"water EPW); they are excluded from the ML potential (kept as MM point charges).",
+                      stacklevel=2)
+    ml_numbers = [by_index[i].element.atomic_number for i in real_ml_idx]
     pbc = topology.getPeriodicBoxVectors() is not None
 
     # link-H, one per ML/MM boundary bond: parent ML atom (ml_i), boundary MM atom (mm_i), and the constant
@@ -160,7 +169,7 @@ def build_ml_force(topology, ml_atoms, calc, charge: int = 0, spin: int = 1):
          for ml, mm_ in links],
         dtype=float,
     )
-    n_ml, n_link = len(ml_idx), len(links)
+    n_ml, n_link = len(real_ml_idx), len(links)
 
     # engine.charge/spin describe the CAPPED subsystem (ML atoms + link-H, each Z=1): validate its parity.
     capped_numbers = ml_numbers + [1] * n_link
@@ -169,7 +178,7 @@ def build_ml_force(topology, ml_atoms, calc, charge: int = 0, spin: int = 1):
     ase_atoms = Atoms(numbers=capped_numbers, pbc=pbc, calculator=calc)
     ase_atoms.info["charge"] = int(charge)
     ase_atoms.info["spin"] = int(spin)                                # multiplicity 2S+1 (singlet = 1)
-    idx = np.asarray(ml_idx, dtype=int)
+    idx = np.asarray(real_ml_idx, dtype=int)
     E_SCALE = 1.0 / (ase.units.kJ / ase.units.mol)                    # eV     -> kJ/mol
     F_SCALE = 10.0 / (ase.units.kJ / ase.units.mol)                   # eV/Ang -> kJ/mol/nm
     positions = np.empty((n_ml + n_link, 3), dtype=float)

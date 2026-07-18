@@ -91,7 +91,7 @@ downstream — including the other FES method and the committor, which share the
 | key | meaning |
 |---|---|
 | `topology` / `reactant` / `product` | MD-ready `parm7` + the two endpoint `rst7` (same topology) |
-| `ml_region` | 0-based atom indices of the reactive region (treated by the MLIP); omit for a pure-`mm` run |
+| `ml_region` | the reactive region (treated by the MLIP); omit for a pure-`mm` run. A list of 0-based indices, or a selector: `{amber_mask}` / `{residues}` / `{ligand: true}` (the substrate) / `{resname: [...]}` / `{within: X, of: <selector>}` (pocket) / `{model_pdb: ml.pdb}`. Add `exclude_backbone: true` to keep only side chains — see **ML region** below |
 | `cvs` | collective variables (`distance` / `distance_difference` / `torsion`) |
 | `restraint_force_k` | CV restraint force constant (kcal/mol per CV-unit²) |
 | `md.*` | MM prep — `minimize` / `equilibrate` (NVT→NPT descending restraints) / `release` |
@@ -134,6 +134,28 @@ to the ML region's total charge and multiplicity (the model reads them each step
 - **`mlip: mm`** runs the whole box at the AMBER (MM) level — no ML region, no ML env needed — for a system
   too large for an ML region or a purely conformational free energy along the CVs. The MM topology is fixed,
   so an `mm` run **cannot make or break a bond**.
+
+### ML region
+
+`ml_region` is the set of atoms the MLIP treats. Give it explicit 0-based indices, or let fescout resolve a
+selector against the topology + **reactant** geometry (one fixed set for R and P):
+
+| `ml_region` | selects |
+|---|---|
+| `[12, 13, 40, ...]` | those exact 0-based atoms |
+| `{amber_mask: ":352"}` / `{residues: [8, 9]}` | a ParmEd mask / 1-based **sequential** residue positions |
+| `{ligand: true}` | the substrate — every residue that is not a standard amino acid / ion / water |
+| `{resname: [SAM, GPP]}` | residues by name |
+| `{within: 3.0, of: {ligand: true}}` | whole residues with any atom within 3 Å of the center (`of` = any selector above; default `{ligand: true}`) |
+| `{model_pdb: ml.pdb}` | atoms matching a carved ML-region PDB, by coordinate proximity to the reactant |
+
+Add **`exclude_backbone: true`** to drop protein main-chain atoms so only side chains are ML (PRO/HYP keep
+their ring). That turns each protein cut from a polar peptide C–N into a clean **Cα–Cβ** C–C bond, capped for
+the ML potential by a **link-H** (`r_H = r_ML + g·(r_MM − r_ML)`; its force splits exactly back onto the two
+real atoms). `engine.charge`/`spin` describe the ML region **including** each link-H (one added electron
+apiece — an odd cut count flips the spin parity, checked at load). Boundary bonds are checked: a non-C–C cut
+**warns** (works, but poorer QM/MM practice), a cut through a bond to H **errors**. A 4-point-water virtual
+site (OPC EPW) that lands in the region is excluded from the ML potential (kept as an MM point charge).
 
 ### Running across GPUs / drivers / CPU
 

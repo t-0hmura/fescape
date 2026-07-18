@@ -229,9 +229,10 @@ def test_config_resolves_ml_region_spec(tmp_path, monkeypatch):
     from fescout.config import load_config
     seen = {}
 
-    def fake_resolve(spec, topology):
+    def fake_resolve(spec, topology, coords=None):
         seen["spec"] = spec
         seen["topology"] = topology
+        seen["coords"] = coords
         return [7, 8, 9]
 
     monkeypatch.setattr(cv, "resolve_ml_atoms", fake_resolve)
@@ -246,6 +247,7 @@ def test_config_resolves_ml_region_spec(tmp_path, monkeypatch):
     """))
     assert seen["spec"] == {"amber_mask": ":LIG"}      # raw spec reached the resolver
     assert seen["topology"].endswith("t.prmtop") and seen["topology"].startswith("/")  # resolved abs path
+    assert seen["coords"].endswith("r.rst7")           # reactant coords passed for {within}/{model_pdb}
     assert cfg["ml_region"] == [7, 8, 9]               # stages will consume indices, not the dict
 
 

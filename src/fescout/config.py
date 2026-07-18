@@ -50,10 +50,12 @@ def load_config(path: str) -> Dict[str, Any]:
         if not os.path.isabs(cfg[key]):
             cfg[key] = os.path.join(cfg["_root"], cfg[key])
     # Resolve the ML region to a plain list of 0-based indices ONCE, so every stage consumes indices (they
-    # don't each re-resolve). Accepts a list, {amber_mask: ...}, or {residues: [...]}; the mask/residue forms
-    # load the (now absolute) topology via ParmEd, a plain list needs no topology.
+    # don't each re-resolve). Accepts a list, {amber_mask}, {residues}, {ligand}, {resname}, {within, of} or
+    # {model_pdb}; the coordinate-based forms ({within}/{model_pdb}) define the region from the REACTANT
+    # geometry (one fixed set for R and P). The resolved list is part of every stage's fingerprint, so a
+    # changed reactant / region re-resolves rather than reusing a stale set.
     from .cvsetup import resolve_ml_atoms
-    cfg["ml_region"] = resolve_ml_atoms(cfg["ml_region"], cfg["topology"])
+    cfg["ml_region"] = resolve_ml_atoms(cfg["ml_region"], cfg["topology"], coords=cfg["reactant"])
     # `string`-only: optional initial-path intermediate structures (resolved like the endpoints)
     if cfg.get("intermediates"):
         cfg["intermediates"] = [p if os.path.isabs(p) else os.path.join(cfg["_root"], p)
