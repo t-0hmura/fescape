@@ -64,3 +64,62 @@ def test_mm_backend_has_no_calculator():
     # 'mm' is a pure-MM run: there is no ML calculator to build (validated without any ML stack).
     with pytest.raises(ValueError):
         build_ase_calculator("mm")
+
+
+def test_link_atom_force_redistribution_finite_difference():
+    """Phase-2 link-H has NO parity oracle (openmm-ml has no link atoms), so finite difference IS the
+    validator. Minimal synthetic cut that exercises the link-H path: ethane, ML = {C1 + its 3 H}, cut the
+    C1-C2 bond -> one link-H on C1 (capped subsystem = CH4). Isolate build_ml_force's PythonForce (a System
+    with NO MM forces) at fp64/double and FD the energy against the returned force at the two atoms whose
+    force depends on the redistribution: C1 (ML frontier) and C2 (MM frontier, force is purely g*F_H)."""
+    pytest.importorskip("mace.calculators", reason="mace backend not installed in this env")
+    mm = pytest.importorskip("openmm")
+    app = pytest.importorskip("openmm.app")
+    from openmm import unit
+    from fescout.mlmm import build_ml_force, find_boundary_bonds
+
+    top = app.Topology()
+    res = top.addResidue("ETH", top.addChain())
+    C, H = app.element.carbon, app.element.hydrogen
+    c1 = top.addAtom("C1", C, res); c2 = top.addAtom("C2", C, res)
+    hs = [top.addAtom(f"H{i}", H, res) for i in range(6)]
+    top.addBond(c1, c2)
+    for a in hs[:3]:
+        top.addBond(c1, a)
+    for a in hs[3:]:
+        top.addBond(c2, a)
+    pos = np.array([[0, 0, 0], [1.53, 0, 0], [-0.36, 1.03, 0], [-0.36, -0.51, 0.89],
+                    [-0.36, -0.51, -0.89], [1.89, -1.03, 0], [1.89, 0.51, 0.89],
+                    [1.89, 0.51, -0.89]], dtype=float)
+    ML = [0, 2, 3, 4]
+    assert find_boundary_bonds(top, ML) == [(0, 1)]
+
+    calc = build_ase_calculator("mace", precision="fp64")
+    system = mm.System()
+    for _ in range(8):
+        system.addParticle(12.0)
+    system.addForce(build_ml_force(top, ML, calc, charge=0, spin=1))
+    ctx = mm.Context(system, mm.VerletIntegrator(1 * unit.femtoseconds),
+                     mm.Platform.getPlatformByName("CPU"))
+
+    def ef(p):
+        ctx.setPositions(p * 0.1)   # A -> nm
+        st = ctx.getState(getEnergy=True, getForces=True)
+        return (st.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole),
+                np.array(st.getForces(asNumpy=True).value_in_unit(unit.kilojoule_per_mole / unit.nanometer)))
+
+    _, f0 = ef(pos)
+    # The (1-g)+g=1 split conserves the link force, so the returned forces sum to the raw calc's own net
+    # (~0 for a translation-invariant MLIP). Threshold is relative to the force scale (MACE's own force-sum
+    # residual grows with |F| on a strained geometry); a sign flip in the split would leave net ~ g*|F_H|.
+    assert np.abs(f0.sum(axis=0)).max() < 1e-4 * np.abs(f0).max(), "link-H split must conserve net force (~0)"
+
+    d = 1e-4
+    for ai in (0, 1):   # C1 (ML frontier), C2 (MM frontier)
+        for k in range(3):
+            pp = pos.copy(); pp[ai, k] += d
+            pm = pos.copy(); pm[ai, k] -= d
+            f_fd = -(ef(pp)[0] - ef(pm)[0]) / (2 * d * 0.1)
+            assert abs(f0[ai, k] - f_fd) < 1e-2 * abs(f0).max() + 1e-3, (
+                f"atom {ai} dim {k}: analytic {f0[ai, k]:.4f} vs FD {f_fd:.4f} — link-H redistribution wrong"
+            )

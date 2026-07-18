@@ -118,6 +118,28 @@ is in domain — unlike neutral-organic MACE-OFF. Two decoupled precision axes:
 AMBER (MM) level — for a system too large for an ML region, or a purely conformational FES along the CVs.
 The MM topology is fixed, so it cannot make or break a bond. `ml_region` is then optional.
 
+### ML/MM engine (`fescout/mlmm.py`) — additive mechanical embedding
+
+The mixed system is **additive**, `E = E_ML + E_MM + E_ML-MM`, *not* subtractive ONIOM (whose
+`E_MM(real) - E_MM(model)` cancellation is ill-defined under PBC/PME). `carve_mm_system` takes the pure-MM
+`System` and, via an XML round-trip, deletes every bonded term **internal** to the ML set (keeping
+boundary-crossing bond/angle/torsion terms — the bonded part of `E_ML-MM`) and excludes every ML-ML
+nonbonded pair (its LJ+Coulomb comes from the ML potential); `build_ml_force` adds a per-step
+`openmm.PythonForce` that evaluates `E_ML` on the ML region. Mechanical embedding: the ML calculator sees
+only the ML atoms (no external MM point charges); the ML↔MM electrostatics are MM–MM point-charge terms in
+`E_ML-MM`.
+
+**Link-H at a cut bond.** When `ml_region` cuts a covalent bond (ML region = part of a residue, not a whole
+molecule), each ML/MM boundary bond gets a **link-H** (the ML/MM link atom; "cap-H" is cluster-model
+terminology) capping the ML frontier atom's dangling valence for the `E_ML` evaluation. Scaled placement
+(Morokuma/Dapprich): `r_H = r_ML + g·(r_MM - r_ML)`, `g = (CR(ML)+CR(H)) / (CR(ML)+CR(MM))` (covalent
+radii). `g` is geometry-independent, so `r_H` is **linear** in `(r_ML, r_MM)` and the link-H force splits
+**exactly** back onto the two real atoms by the scaled Jacobian: `F_ML += (1-g)·F_H`, `F_MM += g·F_H` (net
+force conserved). Each neutral link-H adds one electron, so `engine.charge`/`spin` describe the **capped**
+subsystem (charge unchanged; an odd boundary-bond count flips the electron-count parity — the parity is
+validated at build, with an actionable error). This has no openmm-ml equivalent (openmm-ml has no link
+atoms), so it is validated by finite difference against the returned forces at the two frontier atoms.
+
 `backends.py` keeps every torch/mace/fairchem/orb import inside the per-backend builder, so the module (and
 the `resolve_*` logic the CPU tests cover) imports under the thin CI environment.
 
