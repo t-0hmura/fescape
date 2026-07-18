@@ -138,31 +138,74 @@ def apply_prep_holds(system, ref_positions_ang, ml_atoms, md_cfg: dict):
     add_distance_restraints(system, ref_positions_ang, md_cfg.get("restraints"))
 
 
-def build_context(system, md_cfg: dict, platform: str = "auto", md_precision: str = "double"):
-    """Create a LangevinMiddle Context, trying CUDA->OpenCL->CPU (fallback wraps Context creation).
+def select_platform(system, make_integrator, *, candidates, precision, positions=None, box=None,
+                    logger=None):
+    """Create a Context on the first usable platform, PROBING one force evaluation so a lazy first-execution
+    kernel error also falls back.
 
-    ``md_precision`` is the OpenMM PLATFORM precision ('double' | 'mixed' | 'single'), already resolved
-    from ``engine.md_precision`` by ``fescout.backends.resolve_md_precision`` — separate from the MLIP
-    model precision (``engine.precision``)."""
+    OpenMM compiles/loads its CUDA kernel modules on the FIRST force evaluation, not at Context creation, so
+    on a GPU whose driver is older than the toolkit (e.g. yayoi RTX3090 driver 565 vs the CUDA-12.9 stack)
+    ``CUDA_ERROR_UNSUPPORTED_PTX_VERSION`` fires at the first minimize / integrator.step, AFTER a
+    creation-only loop has already committed to CUDA — which crashes the run instead of falling back. The
+    ``getState(getEnergy=True)`` probe here forces that kernel load + one force eval inside the ``try``, so
+    the error triggers the same fallback to the next platform. All of a platform's kernel modules share one
+    nvrtc PTX ISA version, so an energy probe is representative of the integrator/constraint kernels too.
+
+    The probe MUST run on the run's real starting geometry: pass ``positions`` (and ``box`` for a PME
+    system). A probe on default all-zero coordinates would collapse an ML region onto the origin and fail
+    the MLIP forward pass for a reason unrelated to the OpenMM platform (a false fallback). ``getState`` is a
+    pure read (non-perturbing) and synchronizes, so an async CUDA launch error surfaces in the probe.
+    ``make_integrator`` returns a FRESH integrator per attempt (an integrator binds to one Context)."""
     mm, app, unit = _omm()
-    if md_precision not in ("double", "mixed", "single"):
-        raise ValueError(f"unknown md_precision {md_precision!r}; use 'double', 'mixed', or 'single'")
-    prec = md_precision
-    candidates = ["CUDA", "OpenCL", "CPU"] if platform == "auto" else [platform]
-    props_for = {"CUDA": {"CudaPrecision": prec}, "OpenCL": {"OpenCLPrecision": prec}}
+    props_for = {"CUDA": {"CudaPrecision": precision}, "OpenCL": {"OpenCLPrecision": precision}}
     last = None
     for name in candidates:
+        ctx = integ = None
         try:
             plat = mm.Platform.getPlatformByName(name)
-            integ = mm.LangevinMiddleIntegrator(md_cfg["temperature_K"] * unit.kelvin,
-                                                md_cfg["friction_per_ps"] / unit.picosecond,
-                                                md_cfg.get("timestep_fs", 2.0) * unit.femtoseconds)
+            integ = make_integrator()
             ctx = mm.Context(system, integ, plat, props_for.get(name, {}))
+            if positions is not None:
+                ctx.setPositions(positions)
+            if box is not None:
+                ctx.setPeriodicBoxVectors(*box)
+            ctx.getState(getEnergy=True)   # PROBE: forces kernel-module load + one force eval on real coords
             return ctx, integ, name
         except Exception as exc:
             last = exc
+            if logger:
+                logger(f"[platform] {name} unusable ({type(exc).__name__}: {exc}); trying next")
+            del ctx, integ
             continue
     raise RuntimeError(f"no usable OpenMM platform from {candidates}; last error: {last}")
+
+
+def build_context(system, md_cfg: dict, platform: str = "auto", md_precision: str = "double",
+                  positions=None, box=None, device: str = "auto", logger=None):
+    """Create a LangevinMiddle Context on the first usable platform (CUDA->OpenCL->CPU), probing a force
+    eval so a first-execution PTX/kernel error also falls back (see ``select_platform``). Pass ``positions``
+    (+ ``box`` for PME) so the probe runs on the real geometry.
+
+    ``md_precision`` is the OpenMM PLATFORM precision ('double' | 'mixed' | 'single'), resolved from
+    ``engine.md_precision`` — separate from the MLIP model precision (``engine.precision``). ``device: cpu``
+    forces the CPU platform (a no-GPU box, or a forced-CPU test), mirroring the ML/MM engine."""
+    mm, app, unit = _omm()
+    if md_precision not in ("double", "mixed", "single"):
+        raise ValueError(f"unknown md_precision {md_precision!r}; use 'double', 'mixed', or 'single'")
+    if str(device).lower() == "cpu":
+        candidates = ["CPU"]
+    elif platform != "auto":
+        candidates = [platform]
+    else:
+        candidates = ["CUDA", "OpenCL", "CPU"]
+
+    def make_integrator():
+        return mm.LangevinMiddleIntegrator(md_cfg["temperature_K"] * unit.kelvin,
+                                           md_cfg["friction_per_ps"] / unit.picosecond,
+                                           md_cfg.get("timestep_fs", 2.0) * unit.femtoseconds)
+
+    return select_platform(system, make_integrator, candidates=candidates, precision=md_precision,
+                           positions=positions, box=box, logger=logger)
 
 
 def set_positions(context, positions, box=None):

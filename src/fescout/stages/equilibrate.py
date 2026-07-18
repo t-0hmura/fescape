@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .._omm import (make_system, build_context, set_positions, save_rst7, input_box,
+from .._omm import (make_system, build_context, save_rst7, input_box,
                     add_position_restraint, apply_prep_holds,
                     solute_heavy_indices, _omm, KPOS_KCALA2_TO_KJNM2)
 from .minimize import min_output
@@ -45,6 +45,7 @@ def run_equilibrate(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Pa
     md_dt = dict(md); md_dt["timestep_fs"] = dt
     from ..backends import resolve_md_precision
     plat_name, prec = cfg["engine"]["platform"], resolve_md_precision(cfg["engine"])
+    dev = cfg["engine"].get("device", "auto")
     k_stiff = eq["restraint_weights"][0] * KPOS_KCALA2_TO_KJNM2
 
     # --- NVT heat: constant volume (no barostat) under the stiffest restraint, so the box does NOT move
@@ -55,9 +56,9 @@ def run_equilibrate(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Pa
     heavy = _restrained_atoms(md, prm.topology)
     add_position_restraint(system, ref_ang, heavy)  # 0 atoms => an unrestrained ("none") equilibration
     apply_prep_holds(system, ref_ang, ml_atoms, md)            # freeze/hold the reactive geometry
-    ctx, integ, plat = build_context(system, md_dt, plat_name, prec)
+    ctx, integ, plat = build_context(system, md_dt, plat_name, prec, positions=inp.positions, box=box,
+                                     device=dev, logger=logger)
     logger(f"[equilibrate {endpoint}] platform={plat}, {len(heavy)} restrained heavy atoms; NVT heat")
-    set_positions(ctx, inp.positions, box)
     ctx.setParameter("kpos", k_stiff)
     ctx.setVelocitiesToTemperature(md["temperature_K"] * unit.kelvin, 20240601)
     integ.step(_ps_to_steps(eq["nvt_ps"], dt))
@@ -70,9 +71,8 @@ def run_equilibrate(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Pa
     apply_prep_holds(system2, ref_ang, ml_atoms, md)
     system2.addForce(mm.MonteCarloBarostat(md["pressure_bar"] * unit.bar,
                                            md["temperature_K"] * unit.kelvin, 25))
-    ctx2, integ2, _ = build_context(system2, md_dt, plat_name, prec)
-    ctx2.setPeriodicBoxVectors(*heated.getPeriodicBoxVectors())
-    ctx2.setPositions(heated.getPositions())
+    ctx2, integ2, _ = build_context(system2, md_dt, plat_name, prec, positions=heated.getPositions(),
+                                    box=heated.getPeriodicBoxVectors(), device=dev, logger=logger)
     ctx2.setVelocities(heated.getVelocities())
     for w in eq["restraint_weights"]:
         ctx2.setParameter("kpos", w * KPOS_KCALA2_TO_KJNM2)

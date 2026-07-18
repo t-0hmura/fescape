@@ -142,10 +142,32 @@ def build_ase_calculator(mlip: str, *, model: Optional[str] = None, precision: s
 
 
 def _resolve_device(device: str) -> str:
-    if str(device).lower() != "auto":
-        return str(device)
     import torch
-    return "cuda" if torch.cuda.is_available() else "cpu"
+    dev = str(device).lower()
+    if dev == "auto":
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+    if dev.startswith("cuda") and torch.cuda.is_available():
+        _warn_if_gpu_newer_than_torch(torch)
+    return dev
+
+
+def _warn_if_gpu_newer_than_torch(torch) -> None:
+    """Warn (don't fail) if the GPU's compute capability is newer than anything this torch build targets —
+    the 'no kernel image is available for execution on the device' case (e.g. a Blackwell sm_120 card under a
+    torch built only up to sm_90)."""
+    try:
+        major, minor = torch.cuda.get_device_capability()
+        caps = [int(a.split("_")[-1]) for a in torch.cuda.get_arch_list() if a.split("_")[-1].isdigit()]
+    except (RuntimeError, AttributeError, ValueError, IndexError):
+        return  # a diagnostic preflight must never block the run; skip the check if the torch query errors
+    if caps and (major * 10 + minor) > max(caps):
+        import warnings
+        warnings.warn(
+            f"GPU compute capability sm_{major}{minor} is newer than this torch build "
+            f"({torch.__version__}, targets {torch.cuda.get_arch_list()}); the MLIP forward may fail with "
+            f"'no kernel image is available'. Install a torch build that includes sm_{major}{minor} "
+            f"(e.g. a cu129 build for Blackwell sm_120), or run on a matching GPU.",
+            stacklevel=3)
 
 
 # MACE --------------------------------------------------------------------------------------------

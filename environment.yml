@@ -1,15 +1,16 @@
-# Reproducible conda environment for fescout (the heavy MD/ML GPU stack).
+# Conda environment for the MACE + ORB backends (the heavy MD/ML GPU stack).
 #   conda env create -f environment.yml && conda activate fescout
 #
-# This is the MACE backend environment. The UMA backend needs a SEPARATE env (environment-uma.yml):
-# fairchem-core pulls e3nn 0.6 + torch cu128, which breaks MACE-OFF model loading (MACE needs e3nn 0.4),
-# so MACE and UMA cannot share one env. Pick the env for the backend you want.
+# TWO envs cover all three backends: this one = MACE + ORB (e3nn 0.4.4); environment-uma.yml = UMA + ORB
+# (e3nn 0.6). MACE and UMA CANNOT share an env: mace-torch hard-pins e3nn==0.4.4 while fairchem-core (UMA)
+# requires e3nn>=0.5, and a MACE foundation checkpoint fails to load under e3nn 0.6. ORB (orb-models) has no
+# e3nn dependency, so it rides either env.
 #
-# The conda-forge CUDA 12.9 stack ships cubins/PTX for sm_86 (RTX3090), sm_90 (H100) and sm_120
-# (RTX5080 Blackwell), so the OpenMM CUDA platform runs natively wherever the driver is CUDA >= 12.9
-# (verified on a Blackwell RTX5080, driver 595). On an older driver (RTX3090 / CUDA 12.7) the engine
-# falls back to the OpenMM OpenCL platform automatically (engine.platform: auto). Use engine.precision:
-# fp64 for stability — fp32/mixed precision NaNs the ML/MM MD on both CUDA and OpenCL.
+# GPU/driver: the conda-forge CUDA 12.9 stack ships cubins for sm_86 (RTX3090), sm_90 (H100) and sm_120
+# (RTX5080 Blackwell). The OpenMM CUDA platform runs where the driver is CUDA >= the toolkit (e.g. driver
+# 595); on an older driver (yayoi RTX3090 / CUDA 12.7) engine.platform: auto probes and falls back to the
+# OpenMM OpenCL platform (MM on GPU, no CUDA PTX; the MLIP still runs on torch-CUDA). Keep engine.md_precision
+# auto (= double for ML/MM) — mixed/single NaNs the ML/MM MD on both CUDA and OpenCL.
 name: fescout
 channels: [conda-forge]
 dependencies:
@@ -27,7 +28,8 @@ dependencies:
   - matplotlib-base>=3.6
   - pip
   - pip:
-      - mace-torch>=0.3.8       # MACE backend (not on conda-forge); pins e3nn 0.4 (do NOT add fairchem here)
-      # openmm-ml provides the MACE PythonForce path; pin the commit used in validation:
+      - mace-torch>=0.3.8       # MACE backend (not on conda-forge); pins e3nn 0.4.4 (do NOT add fairchem here)
+      - orb-models              # ORB backend; no e3nn dep, co-installs with the e3nn-0.4 MACE stack
+      # openmm-ml provides the per-step 'ase' PythonForce path; pin the commit used in validation:
       - "git+https://github.com/openmm/openmm-ml.git@d50a6d5394c61f5e6e0c722ec9a6d08e61764b0d"
-      - -e .                    # swarmfes itself
+      - -e .                    # fescout itself

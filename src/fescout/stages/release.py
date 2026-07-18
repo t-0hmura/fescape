@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .._omm import make_system, build_context, set_positions, save_rst7, _omm, apply_prep_holds
+from .._omm import make_system, build_context, save_rst7, _omm, apply_prep_holds
 from .equilibrate import eq_output
 
 
@@ -37,9 +37,10 @@ def run_release(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Path:
     apply_prep_holds(system, ref_ang, cfg.get("ml_region"), md)
     md_dt = dict(md); md_dt["timestep_fs"] = dt
     from ..backends import resolve_md_precision
-    ctx, integ, plat = build_context(system, md_dt, cfg["engine"]["platform"], resolve_md_precision(cfg["engine"]))
+    ctx, integ, plat = build_context(system, md_dt, cfg["engine"]["platform"], resolve_md_precision(cfg["engine"]),
+                                     positions=inp.positions, box=inp.boxVectors,
+                                     device=cfg["engine"].get("device", "auto"), logger=logger)
     logger(f"[release {endpoint}] platform={plat}, {rel['ps']} ps unrestrained NPT")
-    set_positions(ctx, inp.positions, inp.boxVectors)
     ctx.setVelocitiesToTemperature(md["temperature_K"] * unit.kelvin, 20240602)
     integ.step(_ps_to_steps(rel["ps"], dt))
 

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .._omm import (make_system, build_context, set_positions, save_rst7, input_box, _omm,
+from .._omm import (make_system, build_context, save_rst7, input_box, _omm,
                     apply_prep_holds)
 
 
@@ -30,9 +30,10 @@ def run_minimize(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Path:
     ref_ang = np.asarray(inp.positions.value_in_unit(unit.angstrom))
     apply_prep_holds(system, ref_ang, cfg.get("ml_region"), md)
     from ..backends import resolve_md_precision
-    ctx, integ, plat = build_context(system, md, cfg["engine"]["platform"], resolve_md_precision(cfg["engine"]))
+    ctx, integ, plat = build_context(system, md, cfg["engine"]["platform"], resolve_md_precision(cfg["engine"]),
+                                     positions=inp.positions, box=box,
+                                     device=cfg["engine"].get("device", "auto"), logger=logger)
     logger(f"[minimize {endpoint}] platform={plat}")
-    set_positions(ctx, inp.positions, box)
     mm.LocalEnergyMinimizer.minimize(ctx, maxIterations=int(md["minimize"]["steps"]))
     out = min_output(workdir, endpoint)
     out.parent.mkdir(parents=True, exist_ok=True)

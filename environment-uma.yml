@@ -1,10 +1,13 @@
-# UMA backend environment (separate from the MACE env: fairchem-core pulls e3nn 0.6 + torch cu128,
-# which is incompatible with the MACE-OFF e3nn-0.4 model format — they cannot share one env).
+# Conda environment for the UMA + ORB backends (separate from the MACE env: fairchem-core requires
+# e3nn>=0.5 while mace-torch hard-pins e3nn==0.4.4, so MACE and UMA cannot share one env; ORB has no e3nn
+# dependency and rides this env too).
 #   conda env create -f environment-uma.yml && conda activate fescout-uma
+#   # then, for UMA only: accept the model licence on its HuggingFace page and run `hf auth login`
+#   # (or export HF_TOKEN=...) so fairchem can download the UMA weights.
 #
-# OpenMM (with its CUDA 12.9 platform) comes from conda; UMA's torch (cu128) comes from fairchem via pip.
-# The two CUDA runtimes coexist. No mace-torch here. UMA runs through openmm-ml's per-step PythonForce
-# ('ase' MLPotential wrapping fairchem's FAIRChemCalculator). UMA weights need a Hugging Face token.
+# OpenMM (with its CUDA 12.9 platform) comes from conda; UMA's torch comes from fairchem via pip. UMA and
+# ORB both run through openmm-ml's per-step 'ase' PythonForce. On an old-driver GPU keep engine.platform:
+# auto (it probes and falls back to OpenCL); keep engine.md_precision auto (= double for ML/MM).
 name: fescout-uma
 channels: [conda-forge]
 dependencies:
@@ -22,5 +25,6 @@ dependencies:
   - pip
   - pip:
       - "git+https://github.com/openmm/openmm-ml.git@d50a6d5394c61f5e6e0c722ec9a6d08e61764b0d"
-      - fairchem-core>=2.0      # UMA backend; pulls its own torch (cu128) + e3nn 0.6
+      - fairchem-core>=2.0      # UMA backend; pulls its own torch + e3nn 0.6
+      - orb-models              # ORB backend; no e3nn dep, co-installs with the e3nn-0.6 fairchem stack
       - -e .

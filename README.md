@@ -51,14 +51,19 @@ Then hand `complex.parm7`, `reactant.rst7`, `product.rst7` to fescout.
 
 ## Install
 
-fescout runs in a conda env carrying OpenMM + one ML backend. The backends need incompatible
-dependency stacks (MACE pins e3nn 0.4; UMA/fairchem pins e3nn 0.6), so each has its own env —
-`environment.yml` (MACE), `environment-uma.yml` (UMA), `environment-orb.yml` (ORB). Pick the one for the
-backend you want (a pure-`mm` run works in any of them), then:
+fescout runs in a conda env carrying OpenMM + an ML backend. MACE and UMA need incompatible dependency
+stacks (mace-torch pins e3nn 0.4.4; fairchem/UMA needs e3nn ≥ 0.5), so they can't share an env; ORB has no
+e3nn dependency and rides either. **Two envs cover all three backends:**
+
+- `environment.yml` — **MACE + ORB** (e3nn 0.4.4)
+- `environment-uma.yml` — **UMA + ORB** (e3nn 0.6; UMA weights need a HuggingFace token)
+
+A pure-`mm` run works in either. Pick one, then:
 
 ```bash
+conda env create -f environment.yml     # (or environment-uma.yml)
+# in a clone, fescout is installed editable by the env; otherwise:
 pip install git+https://github.com/t-0hmura/fescout.git
-# or, in a clone:  pip install -e .
 ```
 
 ## Usage
@@ -129,6 +134,25 @@ to the ML region's total charge and multiplicity (the model reads them each step
 - **`mlip: mm`** runs the whole box at the AMBER (MM) level — no ML region, no ML env needed — for a system
   too large for an ML region or a purely conformational free energy along the CVs. The MM topology is fixed,
   so an `mm` run **cannot make or break a bond**.
+
+### Running across GPUs / drivers / CPU
+
+The MM box (OpenMM) and the MLIP (torch) choose their device **independently**, which is what lets a box run
+on the OpenMM OpenCL platform while the MLIP runs on torch-CUDA on the same GPU. `engine.platform: auto`
+(the default) tries CUDA → OpenCL → CPU and **probes one force evaluation** on each, so a GPU whose driver
+is older than the CUDA toolkit (the OpenMM `CUDA_ERROR_UNSUPPORTED_PTX_VERSION`, which surfaces at the first
+kernel launch, not at context creation) falls back to OpenCL automatically instead of crashing.
+
+| node | GPU / driver | OpenMM platform | `engine` |
+|---|---|---|---|
+| new-driver GPU | driver CUDA ≥ toolkit (e.g. RTX 3070 Ti / 595, H100) | CUDA | `platform: auto` |
+| old-driver GPU | RTX 3090 / driver 12.7 vs a CUDA-12.9 stack | OpenCL (auto-fallback) | `platform: auto` (or pin `OpenCL`); `md_precision: auto` (= double) |
+| Blackwell (sm 120) | RTX 5080 | CUDA if driver ≥ 12.9 **and** a torch build with sm 120 kernels (else "no kernel image" — fescout warns) | `platform: auto` |
+| no GPU / laptop | — | CPU | defaults fall to CPU; to force CPU on a GPU box set `engine: {platform: CPU, device: cpu}` |
+
+Keep `engine.md_precision: auto` (= `double` for an ML/MM run): mixed/single OpenMM precision NaNs the
+ML/MM MD. fescout is idempotent, so if a stage is interrupted (e.g. a transient OpenCL crash) just re-run —
+completed stages are skipped by the fingerprint manifest.
 
 ## License
 

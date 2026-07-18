@@ -98,9 +98,21 @@ class OpenMMEngine(MDEngine):
         self._add_cv_restraints(system)
         self.system = system
 
-        # Create the Context, trying platforms in order. The CUDA-platform PTX error
-        # (CUDA_ERROR_UNSUPPORTED_PTX_VERSION on an old driver) fires HERE, at Context creation, so the
-        # fallback must wrap this call (a fresh integrator per attempt — an integrator binds to one Context).
+        # Resolve the run's starting geometry BEFORE choosing a platform, so the platform probe (one force
+        # eval, in select_platform) runs on the real coordinates — an all-zero-coordinate probe collapses
+        # the ML region onto the origin and fails the MLIP forward for a reason unrelated to the platform.
+        if positions_ang is not None:
+            pos = np.asarray(positions_ang, float) * NM_PER_ANG * unit.nanometer
+            box = inpcrd.boxVectors if (inpcrd is not None and inpcrd.boxVectors is not None) else None
+        elif inpcrd is not None:
+            pos = inpcrd.positions
+            box = inpcrd.boxVectors
+        else:
+            raise ValueError("need positions (build(positions) or coords= file)")
+
+        # Create the Context on the first usable platform. The CUDA PTX error
+        # (CUDA_ERROR_UNSUPPORTED_PTX_VERSION on an old driver) can fire at Context creation OR at the first
+        # force eval (lazy kernel load); select_platform probes a force eval so both fall back CUDA->OpenCL->CPU.
         prec = resolve_md_precision(self.cfg)  # OpenMM platform precision (double for ML/MM, mixed for mm)
         if self.cfg["device"] == "cpu":
             candidates = ["CPU"]
@@ -108,33 +120,17 @@ class OpenMMEngine(MDEngine):
             candidates = [self.cfg["platform"]]
         else:
             candidates = ["CUDA", "OpenCL", "CPU"]
-        props_for = {"CUDA": {"CudaPrecision": prec}, "OpenCL": {"OpenCLPrecision": prec}}
-        last_err = None
-        for name in candidates:
-            try:
-                platform = mm.Platform.getPlatformByName(name)
-                integrator = mm.LangevinMiddleIntegrator(
-                    self.cfg["temperature_K"] * unit.kelvin,
-                    self.cfg["friction_per_ps"] / unit.picosecond,
-                    self.cfg["timestep_fs"] * unit.femtoseconds,
-                )
-                context = mm.Context(system, integrator, platform, props_for.get(name, {}))
-                self.context, self.integrator, self.platform_name = context, integrator, name
-                break
-            except Exception as exc:  # platform missing OR Context build fails (e.g. PTX too new)
-                last_err = exc
-                continue
-        if self.context is None:
-            raise RuntimeError(f"no usable OpenMM platform from {candidates}; last error: {last_err}")
 
-        if positions_ang is not None:
-            self.set_positions(positions_ang)
-        elif inpcrd is not None:
-            self.context.setPositions(inpcrd.positions)
-            if inpcrd.boxVectors is not None:
-                self.context.setPeriodicBoxVectors(*inpcrd.boxVectors)
-        else:
-            raise ValueError("need positions (build(positions) or coords= file)")
+        def make_integrator():
+            return mm.LangevinMiddleIntegrator(
+                self.cfg["temperature_K"] * unit.kelvin,
+                self.cfg["friction_per_ps"] / unit.picosecond,
+                self.cfg["timestep_fs"] * unit.femtoseconds,
+            )
+
+        from .._omm import select_platform
+        self.context, self.integrator, self.platform_name = select_platform(
+            system, make_integrator, candidates=candidates, precision=prec, positions=pos, box=box)
         self._built = True
 
     def _make_mixed_system(self, topology, mm_system):
