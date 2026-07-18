@@ -176,6 +176,18 @@ Keep `engine.md_precision: auto` (= `double` for an ML/MM run): mixed/single Ope
 ML/MM MD. fescout is idempotent, so if a stage is interrupted (e.g. a transient OpenCL crash) just re-run —
 completed stages are skipped by the fingerprint manifest.
 
+Everything runs on the GPU by default (the MLIP on torch-CUDA, the MBAR/PMF solve on JAX). On a **small**
+GPU (≈8 GB) the JAX/cuSolver allocation for MBAR can contend with the MLIP's torch context and OOM mid-FES
+(`CUDA_ERROR_OUT_OF_MEMORY` in `gpusolverDnCreate`); the MBAR solve is tiny, so if you hit that on a
+memory-constrained card, export `JAX_PLATFORMS=cpu` to move just the solve onto the CPU (the MD stays on the
+GPU). A cluster GPU (≥24 GB) needs none of this.
+
+**Input must be MD-ready.** fescout equilibrates each endpoint by assigning velocities directly at
+`temperature_K` (no slow heat ramp), which a *pre-equilibrated* box tolerates but a **raw** one (straight
+from `tleap`'s `solvatebox`/`solvateoct`, never run through MD) does not — the solvent can NaN on the first
+NVT step. Equilibrate a freshly-built box once (minimize → gentle temperature ramp → NPT) before handing it
+to fescout.
+
 ## License
 
 MIT.
