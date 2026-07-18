@@ -34,12 +34,17 @@ SWARM_KW: Dict[str, Any] = {
 # --- MD engine (OpenMM NNP/MM) -----------------------------------------------------------------
 ENGINE_KW: Dict[str, Any] = {
     "backend": "openmm",
-    "mlip": "mace",          # "mace" | "uma"  (both via openmm-ml's per-step PythonForce callback)
-    "ml_model": None,        # backend-specific model name; None => backend default (mace-off23-small / uma-s-1p1)
-    "charge": 0,             # ML-region total charge (UMA)
-    "spin": 1,               # ML-region spin multiplicity (UMA)
+    "mlip": "mace",          # "mace" | "uma" | "orb" | "mm"  (mm = pure MM, no ML potential; the ML backends
+                             # all run through openmm-ml's 'ase' per-step PythonForce — see fescout.backends)
+    "ml_model": None,        # backend model name; None => backend default (MACE-OMOL-0 / uma-s-1p2 /
+                             # orb_v3_conservative_omol). See fescout.backends.DEFAULT_MODEL.
+    "charge": 0,             # ML-region TOTAL charge (all ML backends read it via atoms.info; e.g. PRE=-2)
+    "spin": 1,               # ML-region spin multiplicity (via atoms.info)
     "task": "omol",          # UMA task head
-    "precision": "fp32",     # "fp32" | "fp64" (OpenMM integration precision; fp64 stabilises the OpenCL platform)
+    "precision": "auto",     # MLIP MODEL precision: "auto" | "fp32" | "fp64". auto => fp32 for all backends
+                             # (fescout runs MD, not a Hessian; ~1.6-2.3x faster — fescout.backends.DEFAULT_PRECISION).
+    "md_precision": "auto",  # OpenMM PLATFORM precision: "auto" | "double" | "mixed" | "single". auto =>
+                             # double for ML/MM (mixed/single NaNs the ML/MM MD), mixed for a pure mm run.
     "device": "auto",        # "auto" | "cuda" | "cpu" (MLIP torch device)
     "platform": "auto",      # OpenMM platform: "auto" (CUDA->OpenCL->CPU) | "CUDA" | "OpenCL" | "CPU".
                              # auto falls back to OpenCL at Context creation when the CUDA driver is older

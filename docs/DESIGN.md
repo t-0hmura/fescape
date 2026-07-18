@@ -65,7 +65,7 @@ md:
   minimize:    {steps: 5000}
   equilibrate: {restraint_weights: [10,10,5,2,1,0.5,0.2,0.1], per_stage_ps: 25, nvt_ps: 50}
   release:     {ps: 200}    # restraint-free MD to relax
-engine: {mlip: mace, ml_model: mace-off23-small, precision: fp64, platform: auto, timestep_fs: 1.0, temperature_K: 300}
+engine: {mlip: mace, ml_model: MACE-OMOL-0, charge: -2, spin: 1, precision: auto, md_precision: auto, platform: auto, temperature_K: 300}
 smwst: {n_images: 16, n_iterations: 60}      # string method only
 swarm: {n_swarm: 20, swarm_steps: 20, equil_steps: 2000}
 fes:   {window_force: 60, window_steps: 200000, n_bins_s: 50, record_stride: 10}
@@ -89,9 +89,57 @@ committor:
 `engine`/`smwst`/`swarm`/`fes` blocks are passed straight to the SMwST/FES engine core. fescout owns `md.*` (the MM prep),
 `reaction_path`/`committor`/`intermediates`/`record_stride`, and the orchestration.
 
+## Backends (`fescout/backends.py`)
+
+Every ML backend is built as an **energy+forces ASE calculator** and driven inside the periodic OpenMM box
+through openmm-ml's `'ase'` MLPotential — a per-step `PythonForce` that sets the ML-region positions/cell,
+calls `get_potential_energy`/`get_forces`, and (once) writes `engine.charge`/`spin` onto `atoms.info`, which
+each model reads at evaluation time. So a backend only needs energy + forces; the Hessian / freeze / pysis
+machinery of `pdb2reaction`'s backends is a TS-path concern and is dropped here. `backends.py` mirrors
+`pdb2reaction.backends` (independent repos — the duplication is intentional), reduced to that ASE calculator:
+
+| `mlip` | library | default model | default `precision` |
+|---|---|---|---|
+| `mace` | mace-torch | `MACE-OMOL-0` (`mace_omol` extra_large) | fp32 |
+| `uma`  | fairchem-core | `uma-s-1p2` | fp32 |
+| `orb`  | orb-models | `orb_v3_conservative_omol` | fp32 |
+| `mm`   | — (pure MM) | — | — |
+
+The model families are the OMol25-domain foundation MLIPs, so a charged active site (−2 chorismate, +1 SAM)
+is in domain — unlike neutral-organic MACE-OFF. Two decoupled precision axes:
+
+- `precision` — MLIP **model** precision; `auto` = **fp32 for every backend** (fescout runs MD, not a
+  finite-difference Hessian, so the fp64 that `pdb2reaction` uses for MACE/ORB is unnecessary here; fp32 is
+  ~1.6-2.3x faster with negligible force error). `fp64` is an opt-in.
+- `md_precision` — OpenMM **platform** precision; `auto` = `double` for ML/MM (mixed/single NaN the ML/MM MD),
+  `mixed` for a pure `mm` run.
+
+`mlip: mm` skips the ML potential entirely (`createMixedSystem` is not called), running the whole box at the
+AMBER (MM) level — for a system too large for an ML region, or a purely conformational FES along the CVs.
+The MM topology is fixed, so it cannot make or break a bond. `ml_region` is then optional.
+
+`backends.py` keeps every torch/mace/fairchem/orb import inside the per-backend builder, so the module (and
+the `resolve_*` logic the CPU tests cover) imports under the thin CI environment.
+
+**Per-step cost.** Profiling the real ML/MM step (openmm-ml 'ase' + createMixedSystem, 24-atom ML region in
+a 9651-atom PME box, OpenCL) shows the **MLIP forward dominates (~90–95 % of the step); the PythonForce
+bridge + MM box is only ~5–9 %** — so bridge micro-optimization is not worthwhile, and the lever is the
+model dtype. **fp32 vs fp64**: MACE-OMOL 71→43 ms/step (~1.6×), ORB 52→22 ms/step (~2.3×); UMA already fp32.
+Since fescout runs no finite-difference Hessian, **fp32 is the default** (`precision: auto`), with `md_precision`
+staying double; `precision: fp64` is the opt-in. cuequivariance can accelerate MACE's e3nn tensor products but its benefit on a
+small (24-atom) fp64 region is uncertain (small graphs can even regress), so it is not enabled by default.
+There is no faster charge-aware route: the fast native openmm-ml MACE path (openmm-torch TorchForce) does not
+pass charge/spin, so a charged active site requires the per-step 'ase' bridge.
+
 ## Status
 
 Implemented + validated on alanine (CPU): MM prep (minimize/equilibrate/release) + three reaction-FES
 methods (`string`, `umbrella`, `ts`) with per-step recording and TS extraction. umbrella PMF + TS
-extraction + committor (single pB and distribution) verified end to end. Runs in the fescout conda env
-(MACE) or fescout-uma (UMA).
+extraction + committor (single pB and distribution) verified end to end.
+
+Backends validated on GPU (yayoi, solvated chorismate-mutase active site, ML region = PRE, charge -2):
+**MACE-OMOL, UMA (uma-s-1p2) and ORB (orb_v3_conservative_omol) each run the full CM pipeline end to end**
+(MM prep -> umbrella PMF -> TS -> committor), with the ML-region charge confirmed reaching each model
+(energy at charge 0 vs -2 differs). The ML/MM bridge and the pure-`mm` mode were also exercised on the
+larger solvated BezA system (57205 atoms, SAM+GPP ML region). Each backend has its own conda env (MACE /
+UMA / ORB dependency stacks are mutually incompatible).

@@ -18,6 +18,7 @@ from typing import List, Optional, Sequence
 
 import numpy as np
 
+from ..backends import build_ase_calculator, resolve_md_precision, resolve_mlip
 from ..cv import CVSet
 from ..engine_defaults import ENGINE_KW, merged
 from .base import MDEngine
@@ -48,7 +49,8 @@ def _import_openmm():
 
 
 class OpenMMEngine(MDEngine):
-    """ML/MM MD engine: periodic box, PME, no freezing. ML backend = 'mace' or 'uma'."""
+    """ML/MM MD engine: periodic box, PME, no freezing. mlip = 'mace' | 'uma' | 'orb' (ASE backends) or
+    'mm' (pure MM, no ML potential). See fescout.backends."""
 
     def __init__(self, cvset: CVSet, prmtop: str, ml_atoms: Sequence[int],
                  coords: Optional[str] = None, engine_kw: Optional[dict] = None):
@@ -99,7 +101,7 @@ class OpenMMEngine(MDEngine):
         # Create the Context, trying platforms in order. The CUDA-platform PTX error
         # (CUDA_ERROR_UNSUPPORTED_PTX_VERSION on an old driver) fires HERE, at Context creation, so the
         # fallback must wrap this call (a fresh integrator per attempt — an integrator binds to one Context).
-        prec = "double" if self.cfg["precision"] == "fp64" else "mixed"
+        prec = resolve_md_precision(self.cfg)  # OpenMM platform precision (double for ML/MM, mixed for mm)
         if self.cfg["device"] == "cpu":
             candidates = ["CPU"]
         elif self.cfg.get("platform", "auto") != "auto":
@@ -136,25 +138,39 @@ class OpenMMEngine(MDEngine):
         self._built = True
 
     def _make_mixed_system(self, topology, mm_system):
+        mlip = resolve_mlip(self.cfg.get("mlip", "mace"))
+        if mlip == "mm":
+            # Pure MM: no ML potential. The whole box runs at the AMBER (MM) level — for a system too
+            # large for an ML region, or a purely conformational free energy along the CVs. The MM
+            # topology is fixed, so an 'mm' run cannot make or break a bond.
+            return mm_system
         from openmmml import MLPotential
-        mlip = self.cfg["mlip"]
-        model = self.cfg["ml_model"]
-        extra = {}  # passed to createMixedSystem (openmm-ml reads calculator/info there, not on the ctor)
-        if mlip == "mace":
-            potential = MLPotential(model or "mace-off23-small")
-        elif mlip == "uma":
-            from .uma import build_uma_ase_calculator
-            calc = build_uma_ase_calculator(model or "uma-s-1p1", self.cfg["precision"],
-                                            self.cfg["device"], self.cfg.get("task", "omol"))
-            # openmm-ml's 'ase' potential wraps any ASE calculator in a per-step PythonForce; UMA's
-            # FAIRChemCalculator reads charge/spin from atoms.info.
-            potential = MLPotential("ase")
-            extra = {"calculator": calc, "info": {"charge": int(self.cfg.get("charge", 0)),
-                                                  "spin": int(self.cfg.get("spin", 1))}}
-        else:
-            raise ValueError(f"unknown mlip {mlip!r} (expected 'mace' or 'uma')")
-        # interpolate=False => pure ML inside the region (mechanical embedding)
-        return potential.createMixedSystem(topology, mm_system, self.ml_atoms, interpolate=False, **extra)
+        # All ML backends (MACE-OMOL / UMA / ORB) are built as an energy+forces ASE calculator and run
+        # through openmm-ml's 'ase' MLPotential (a per-step PythonForce). openmm-ml writes the info= entries
+        # onto atoms.info once (they persist across steps); MACE-OMOL / ORB / fairchem-UMA each read
+        # atoms.info['charge'/'spin'] at evaluation time. interpolate=False => mechanical embedding.
+        calc = build_ase_calculator(
+            mlip, model=self.cfg.get("ml_model"), precision=self.cfg.get("precision", "auto"),
+            device=self.cfg.get("device", "auto"), task=self.cfg.get("task", "omol"),
+        )
+        potential = MLPotential("ase")
+        info = {"charge": int(self.cfg.get("charge", 0)), "spin": int(self.cfg.get("spin", 1))}
+        # openmm-ml's 'ase' path requires EVERY topology atom to have an element, but 4-point waters
+        # (OPC / TIP4P / TIP5P) carry element-less virtual sites (e.g. OPC's EPW). They are never in the ML
+        # region, so give them a placeholder element for the build only (restored in finally) — the ASE
+        # calculator is built from the ml_atoms alone, which keep their real elements.
+        vsites = [a for a in topology.atoms() if a.element is None]
+        if vsites:
+            from openmm.app.element import Element
+            placeholder = Element.getBySymbol("H")
+            for a in vsites:
+                a.element = placeholder
+        try:
+            return potential.createMixedSystem(topology, mm_system, self.ml_atoms, interpolate=False,
+                                               calculator=calc, info=info)
+        finally:
+            for a in vsites:
+                a.element = None
 
     # --- CV restraint forces ---------------------------------------------------------------------
     def _add_cv_restraints(self, system) -> None:

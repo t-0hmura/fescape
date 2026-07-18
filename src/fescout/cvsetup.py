@@ -10,7 +10,7 @@ A run config (YAML) looks like:
     cvs:
       - {kind: distance, atoms: [[10, 25]], name: form_CO}
       - {kind: distance, atoms: [[10, 40]], name: break_CC}
-    engine: {mlip: mace, ml_model: mace-off23-small, precision: fp32, temperature_K: 300}
+    engine: {mlip: mace, ml_model: MACE-OMOL-0, charge: 0, spin: 1, precision: auto, temperature_K: 300}
     smwst: {n_images: 20, n_iterations: 100}
     swarm: {n_swarm: 20, swarm_steps: 10, equil_steps: 1000}
     fes:   {window_force: 20.0, window_steps: 100000, n_bins_s: 50}
@@ -103,14 +103,14 @@ cvs:
   - {kind: distance, atoms: [[2, 3]], name: cv1}
 
 engine:
-  mlip: mace               # mace | uma (uma experimental)
-  ml_model: mace-off23-small
-  precision: fp32          # fp32 | fp64 (use fp64 for ML/MM MD stability — fp32 can NaN)
+  mlip: mace               # mace | uma | orb | mm  (mm = pure MM, no ML)
+  ml_model: MACE-OMOL-0    # backend default; uma: uma-s-1p2 | orb: orb_v3_conservative_omol
+  precision: auto          # MLIP model precision: auto (per-backend) | fp32 | fp64
+  md_precision: auto       # OpenMM platform precision: auto (double for ML/MM, mixed for mm) | double | mixed
   temperature_K: 300.0
-  # UMA only: total charge / spin multiplicity / task head of the ML region
-  # charge: 0
-  # spin: 1
-  # task: omol
+  charge: 0                # ML-region TOTAL charge (all backends read it via atoms.info)
+  spin: 1                  # ML-region spin multiplicity
+  # task: omol             # UMA task head
 
 smwst: {n_images: 20, n_iterations: 100, converge_rms_cv: 0.02}
 swarm: {n_swarm: 20, swarm_steps: 10, equil_steps: 1000}

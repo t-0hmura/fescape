@@ -36,7 +36,8 @@ def run_release(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Path:
     ref_ang = np.asarray(inp.positions.value_in_unit(unit.angstrom))
     apply_prep_holds(system, ref_ang, cfg.get("ml_region"), md)
     md_dt = dict(md); md_dt["timestep_fs"] = dt
-    ctx, integ, plat = build_context(system, md_dt, cfg["engine"]["platform"], cfg["engine"]["precision"])
+    from ..backends import resolve_md_precision
+    ctx, integ, plat = build_context(system, md_dt, cfg["engine"]["platform"], resolve_md_precision(cfg["engine"]))
     logger(f"[release {endpoint}] platform={plat}, {rel['ps']} ps unrestrained NPT")
     set_positions(ctx, inp.positions, inp.boxVectors)
     ctx.setVelocitiesToTemperature(md["temperature_K"] * unit.kelvin, 20240602)

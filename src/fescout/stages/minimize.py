@@ -29,7 +29,8 @@ def run_minimize(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Path:
     # relaxes only the solvent/environment, not the (MM-unrepresentable) reactant/product bonding.
     ref_ang = np.asarray(inp.positions.value_in_unit(unit.angstrom))
     apply_prep_holds(system, ref_ang, cfg.get("ml_region"), md)
-    ctx, integ, plat = build_context(system, md, cfg["engine"]["platform"], cfg["engine"]["precision"])
+    from ..backends import resolve_md_precision
+    ctx, integ, plat = build_context(system, md, cfg["engine"]["platform"], resolve_md_precision(cfg["engine"]))
     logger(f"[minimize {endpoint}] platform={plat}")
     set_positions(ctx, inp.positions, box)
     mm.LocalEnergyMinimizer.minimize(ctx, maxIterations=int(md["minimize"]["steps"]))

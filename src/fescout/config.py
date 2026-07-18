@@ -14,14 +14,22 @@ from .defaults import (MD_KW, ENGINE_KW, SMWST_KW, SWARM_KW, FES_KW, COMMITTOR_K
 def load_config(path: str) -> Dict[str, Any]:
     with open(path) as fh:
         cfg = yaml.safe_load(fh) or {}
-    for key in ("topology", "reactant", "product", "ml_region", "cvs"):
+    from .backends import resolve_mlip
+    mlip = resolve_mlip((cfg.get("engine") or {}).get("mlip", "mace"))
+    required = ["topology", "reactant", "product", "cvs"]
+    if mlip != "mm":
+        required.append("ml_region")   # a pure-MM run defines no ML region
+    for key in required:
         if key not in cfg:
             raise ValueError(f"system.yaml missing required key: {key!r}")
+    cfg.setdefault("ml_region", [])
     cfg["_root"] = os.path.dirname(os.path.abspath(path))
     cfg["_config_path"] = os.path.abspath(path)
     raw_fes = cfg.get("fes")  # capture the user's fes block before defaults are merged in
     cfg["md"] = deep_merge(MD_KW, cfg.get("md"))
     cfg["engine"] = deep_merge(ENGINE_KW, cfg.get("engine"))
+    from .backends import validate_engine
+    validate_engine(cfg["engine"])   # fail early on a bad mlip / precision / md_precision
     cfg["smwst"] = deep_merge(SMWST_KW, cfg.get("smwst"))
     cfg["swarm"] = deep_merge(SWARM_KW, cfg.get("swarm"))
     cfg["fes"] = deep_merge(FES_KW, raw_fes)

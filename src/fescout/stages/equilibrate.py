@@ -43,7 +43,8 @@ def run_equilibrate(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Pa
     ref_ang = np.asarray(inp.positions.value_in_unit(unit.angstrom))
     box = input_box(inp)
     md_dt = dict(md); md_dt["timestep_fs"] = dt
-    plat_name, prec = cfg["engine"]["platform"], cfg["engine"]["precision"]
+    from ..backends import resolve_md_precision
+    plat_name, prec = cfg["engine"]["platform"], resolve_md_precision(cfg["engine"])
     k_stiff = eq["restraint_weights"][0] * KPOS_KCALA2_TO_KJNM2
 
     # --- NVT heat: constant volume (no barostat) under the stiffest restraint, so the box does NOT move

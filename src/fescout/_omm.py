@@ -138,12 +138,16 @@ def apply_prep_holds(system, ref_positions_ang, ml_atoms, md_cfg: dict):
     add_distance_restraints(system, ref_positions_ang, md_cfg.get("restraints"))
 
 
-def build_context(system, md_cfg: dict, platform: str = "auto", precision: str = "fp64"):
-    """Create a LangevinMiddle Context, trying CUDA->OpenCL->CPU (fallback wraps Context creation)."""
+def build_context(system, md_cfg: dict, platform: str = "auto", md_precision: str = "double"):
+    """Create a LangevinMiddle Context, trying CUDA->OpenCL->CPU (fallback wraps Context creation).
+
+    ``md_precision`` is the OpenMM PLATFORM precision ('double' | 'mixed' | 'single'), already resolved
+    from ``engine.md_precision`` by ``fescout.backends.resolve_md_precision`` — separate from the MLIP
+    model precision (``engine.precision``)."""
     mm, app, unit = _omm()
-    if precision not in ("fp64", "fp32", "mixed"):
-        raise ValueError(f"unknown engine.precision {precision!r}; use 'fp64', 'fp32', or 'mixed'")
-    prec = "double" if precision == "fp64" else "mixed"
+    if md_precision not in ("double", "mixed", "single"):
+        raise ValueError(f"unknown md_precision {md_precision!r}; use 'double', 'mixed', or 'single'")
+    prec = md_precision
     candidates = ["CUDA", "OpenCL", "CPU"] if platform == "auto" else [platform]
     props_for = {"CUDA": {"CudaPrecision": prec}, "OpenCL": {"OpenCLPrecision": prec}}
     last = None

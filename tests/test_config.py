@@ -70,7 +70,8 @@ def test_load_config_fills_defaults(tmp_path):
     cfg = load_config(str(p))
     # default blocks are merged in
     assert cfg["md"]["minimize"]["steps"] == 5000
-    assert cfg["engine"]["precision"] == "fp64"
+    assert cfg["engine"]["precision"] == "auto"        # MLIP precision; auto => fp32 for all backends (MD)
+    assert cfg["engine"]["md_precision"] == "auto"     # OpenMM platform precision (double for ML/MM)
     assert cfg["smwst"]["n_images"] == 16
 
 
@@ -80,7 +81,7 @@ def test_load_config_user_overrides_merge_deep(tmp_path):
                                          md={"minimize": {"steps": 42}})))
     cfg = load_config(str(p))
     assert cfg["engine"]["mlip"] == "uma"          # user value
-    assert cfg["engine"]["precision"] == "fp64"    # default kept (deep merge)
+    assert cfg["engine"]["precision"] == "auto"    # default kept (deep merge)
     assert cfg["md"]["minimize"]["steps"] == 42    # user value
     assert cfg["md"]["temperature_K"] == 300.0     # default kept
 

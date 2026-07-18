@@ -26,7 +26,17 @@ md:                            # MM endpoint prep (OpenMM, full PME box, nothing
   freeze_ml_region: true       # freeze the reactive (ml_region) geometry through MM prep (only solvent relaxes)
   # restraints: [{atoms: [10, 25], k: 20.0}]   # optional: also pin a forming/breaking bond during MM prep
 
-engine: {mlip: mace, ml_model: mace-off23-small, precision: fp64, platform: auto, timestep_fs: 1.0, temperature_K: 300}
+# engine.charge/spin = the ML region's TOTAL charge & multiplicity (e.g. chorismate PRE = -2, SAM = +1).
+# backends (all OMol25-domain, so charged active sites are in-domain — unlike neutral-organic MACE-OFF):
+#   mlip: mace  ml_model: MACE-OMOL-0             (mace-torch;  default; fp32 MD)
+#   mlip: uma   ml_model: uma-s-1p2               (fairchem; also uma-s-1p1 / uma-m-1p1; fp32; HF token)
+#   mlip: orb   ml_model: orb_v3_conservative_omol (orb-models; fp64)
+#   mlip: mm                                       (pure MM, NO ML — huge-system / conformational FES along
+#                                                    the CVs; cannot make or break a bond; ml_region optional)
+# precision (MLIP model): auto = fp32 (all backends; MD default, ~1.6-2.3x faster than fp64, no Hessian
+#   here) | fp32 | fp64. fp64 is the higher-accuracy opt-in; keep md_precision auto either way.
+# md_precision (OpenMM platform): auto = double for ML/MM, mixed for mm | double | mixed | single
+engine: {mlip: mace, ml_model: MACE-OMOL-0, precision: auto, md_precision: auto, platform: auto, timestep_fs: 1.0, temperature_K: 300, charge: 0, spin: 1}
 smwst:  {n_images: 16, n_iterations: 60}            # `string` method only
 swarm:  {n_swarm: 20, swarm_steps: 20, equil_steps: 2000}
 fes:    {window_force: 60, window_steps: 200000, n_bins_s: 50, record_stride: 10}  # record energy+structure every N steps

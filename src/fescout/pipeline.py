@@ -84,7 +84,14 @@ def _expected_fp(cfg: dict, workdir: Path, stage: str, man: dict) -> str:
                                         "nonbonded_cutoff_nm", "constraints", "restraint_mask",
                                         "freeze_ml_region", "ml_restraint_k", "restraints")}
     common_md["ml_region"] = cfg.get("ml_region")   # the ML-restraint set is part of the MM-prep identity
-    common_eng = {k: eng.get(k) for k in ("platform", "precision")}
+    # MM prep runs at the OpenMM platform precision (engine.md_precision), NOT the MLIP model precision
+    # (engine.precision) — the prep box has no ML potential. Fingerprint the RESOLVED md_precision (not the
+    # raw token): 'auto' resolves per mlip (double for ML/MM, mixed for mm), so a ML/MM<->mm switch at
+    # md_precision:auto flips the real prep precision while the raw token stays 'auto'. Tracking `precision`
+    # here would instead both miss that change and needlessly re-run prep on an MLIP-only precision edit.
+    # (swarm/umbrella fingerprint the full engine dict.)
+    from .backends import resolve_md_precision
+    common_eng = {"platform": eng.get("platform"), "md_precision": resolve_md_precision(eng)}
     up = _UPSTREAM.get(stage)
     parts: dict = {"stage": stage, "up": man.get(up, "") if up else ""}
     if stage == "minimize":

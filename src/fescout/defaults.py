@@ -41,8 +41,10 @@ MD_KW: Dict[str, Any] = {
     "restraints": None,
 }
 
-# Passed verbatim to swarmfes (see swarmfes.defaults). fescout only sets sensible pipeline defaults.
-ENGINE_KW: Dict[str, Any] = {"mlip": "mace", "precision": "fp64", "platform": "auto",
+# ML/MM engine defaults (deep-merged over engine_defaults.ENGINE_KW, then over the user's engine block).
+# precision "auto" => fp32 MLIP for all backends (MD; no Hessian here); md_precision "auto" => double
+# for ML/MM, mixed for a pure mm run. See fescout.backends.
+ENGINE_KW: Dict[str, Any] = {"mlip": "mace", "precision": "auto", "md_precision": "auto", "platform": "auto",
                              "timestep_fs": 1.0, "temperature_K": 300.0}
 SMWST_KW: Dict[str, Any] = {"n_images": 16, "n_iterations": 60}
 SWARM_KW: Dict[str, Any] = {"n_swarm": 20, "swarm_steps": 20, "equil_steps": 2000}

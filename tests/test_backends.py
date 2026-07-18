@@ -1,0 +1,233 @@
+"""Backend resolution logic — pure, thin-import-safe (runs on the CPU CI runner, no torch/ML stack).
+
+These test the model/precision/mode resolution that decides which backend + weights + precision a run uses;
+the actual ML calculators are exercised by the GPU smoke (tests/test_backend_smoke.py, skipped in CI).
+"""
+import textwrap
+
+import pytest
+
+from fescout.backends import (
+    DEFAULT_MODEL,
+    DEFAULT_PRECISION,
+    build_ase_calculator,
+    resolve_md_precision,
+    resolve_mlip,
+    resolve_model,
+    resolve_precision,
+    validate_engine,
+)
+
+
+# --- resolve_mlip ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("raw,expect", [
+    (None, "mace"), ("mace", "mace"), ("UMA", "uma"), ("orb", "orb"),
+    ("mm", "mm"), ("none", "mm"), ("mm-only", "mm"),
+])
+def test_resolve_mlip(raw, expect):
+    assert resolve_mlip(raw) == expect
+
+
+def test_resolve_mlip_rejects_unknown():
+    with pytest.raises(ValueError):
+        resolve_mlip("gnina")
+
+
+# --- resolve_precision (per-backend 'auto' mirrors pdb2reaction) --------------------------------
+
+def test_precision_auto_defaults_to_fp32_for_md():
+    # fescout runs pure MD (no Hessian), so every backend defaults to fp32 (~1.6-2.3x faster, negligible
+    # force error) — unlike pdb2reaction, which defaults MACE/ORB to fp64 for its finite-difference Hessian.
+    assert resolve_precision("uma", "auto") == "fp32"
+    assert resolve_precision("orb", "auto") == "fp32"
+    assert resolve_precision("mace", "auto") == "fp32"
+    assert resolve_precision("mace", None) == "fp32"        # None behaves like 'auto'
+
+
+def test_precision_explicit_wins():
+    assert resolve_precision("uma", "fp64") == "fp64"
+    assert resolve_precision("mace", "fp32") == "fp32"
+
+
+def test_precision_rejects_garbage():
+    with pytest.raises(ValueError):
+        resolve_precision("mace", "float64")
+
+
+def test_default_precision_is_fp32_for_md():
+    # fescout defaults every backend to fp32 for MD (no Hessian); fp64 stays available via engine.precision.
+    assert DEFAULT_PRECISION == {"mace": "fp32", "uma": "fp32", "orb": "fp32"}
+
+
+# --- resolve_model (default aligned with p2r; explicit passes through) --------------------------
+
+def test_model_defaults_aligned_with_p2r():
+    assert DEFAULT_MODEL["mace"] == "MACE-OMOL-0"
+    assert DEFAULT_MODEL["uma"] == "uma-s-1p2"
+    assert DEFAULT_MODEL["orb"] == "orb_v3_conservative_omol"
+
+
+@pytest.mark.parametrize("mlip", ["mace", "uma", "orb"])
+def test_model_auto_and_empty_give_default(mlip):
+    assert resolve_model(mlip, None) == DEFAULT_MODEL[mlip]
+    assert resolve_model(mlip, "") == DEFAULT_MODEL[mlip]
+    assert resolve_model(mlip, "auto") == DEFAULT_MODEL[mlip]
+
+
+def test_model_explicit_passes_through():
+    assert resolve_model("uma", "uma-m-1p1") == "uma-m-1p1"
+    assert resolve_model("uma", "uma-s-1p1") == "uma-s-1p1"
+    assert resolve_model("mace", "off:small") == "off:small"
+
+
+def test_model_for_mm_is_none():
+    assert resolve_model("mm", None) is None
+
+
+# --- resolve_md_precision (OpenMM platform, decoupled from MLIP precision) ----------------------
+
+def test_md_precision_auto_is_mode_adaptive():
+    assert resolve_md_precision({"mlip": "mace"}) == "double"   # ML/MM -> double (stable)
+    assert resolve_md_precision({"mlip": "uma"}) == "double"
+    assert resolve_md_precision({"mlip": "orb"}) == "double"
+    assert resolve_md_precision({"mlip": "mm"}) == "mixed"      # pure MM -> mixed (fast/light for huge systems)
+
+
+def test_md_precision_explicit_wins():
+    assert resolve_md_precision({"mlip": "mm", "md_precision": "double"}) == "double"
+    assert resolve_md_precision({"mlip": "mace", "md_precision": "mixed"}) == "mixed"
+
+
+def test_md_precision_rejects_mlip_token():
+    # a common mistake: putting the MLIP token where the platform token goes
+    with pytest.raises(ValueError):
+        resolve_md_precision({"mlip": "mace", "md_precision": "fp64"})
+
+
+# --- validate_engine ---------------------------------------------------------------------------
+
+def test_validate_engine_accepts_good_and_rejects_bad():
+    validate_engine({"mlip": "uma", "precision": "fp64", "md_precision": "auto"})   # ok, no raise
+    validate_engine({"mlip": "mm"})                                                 # ok
+    with pytest.raises(ValueError):
+        validate_engine({"mlip": "orb", "precision": "float64"})                    # bad precision token
+    with pytest.raises(ValueError):
+        validate_engine({"mlip": "xyz"})                                            # bad backend
+
+
+# --- build_ase_calculator ----------------------------------------------------------------------
+
+def test_build_ase_calculator_mm_has_no_calc():
+    with pytest.raises(ValueError):
+        build_ase_calculator("mm")
+
+
+@pytest.mark.parametrize("spec,expect", [
+    ("off:small", "small"), ("off:medium", "medium"), ("off:large", "large"),
+    ("off-small", "small"), ("mace-off23-large", "large"), ("mace-off24-medium", "medium"),
+    ("off:huge", None),                      # unknown size -> not a valid MACE-OFF spec (no silent 'small')
+    ("mace-off-finetuned.pt", None),         # a local checkpoint name -> must NOT resolve to foundation OFF
+    ("mace-omol-0", None), ("medium-omat-0", None),
+])
+def test_mace_off_size_or_none(spec, expect):
+    from fescout.backends import _mace_off_size_or_none
+    assert _mace_off_size_or_none(spec) == expect
+
+
+@pytest.mark.parametrize("mlip,lib", [
+    ("mace", "mace.calculators"), ("uma", "fairchem.core"), ("orb", "orb_models.forcefield"),
+])
+def test_build_ase_calculator_without_backend_raises_import(mlip, lib):
+    # In the thin CI env none of mace-torch / fairchem / orb-models is installed, so construction must fail
+    # with a clear ImportError (never a silent wrong calculator). If a backend IS installed locally it would
+    # instead try to load weights, so skip that case to keep the test hermetic.
+    import importlib
+    try:
+        importlib.import_module(lib)
+    except ImportError:
+        with pytest.raises(ImportError):
+            build_ase_calculator(mlip)
+    else:
+        pytest.skip(f"{mlip} backend ({lib}) is installed locally; import-guard path not exercised")
+
+
+# --- config integration ------------------------------------------------------------------------
+
+def _write(tmp_path, body):
+    p = tmp_path / "system.yaml"
+    p.write_text(textwrap.dedent(body))
+    return str(p)
+
+
+def test_config_mace_defaults(tmp_path):
+    from fescout.config import load_config
+    (tmp_path / "t.prmtop").write_text("")
+    (tmp_path / "r.rst7").write_text("")
+    (tmp_path / "p.rst7").write_text("")
+    cfg = load_config(_write(tmp_path, """
+        topology: t.prmtop
+        reactant: r.rst7
+        product: p.rst7
+        ml_region: [0, 1, 2]
+        cvs:
+          - {kind: distance, atoms: [[0, 1]], name: cv0}
+    """))
+    assert cfg["engine"]["mlip"] == "mace"
+    assert cfg["engine"]["precision"] == "auto"
+    assert cfg["engine"]["md_precision"] == "auto"
+    # ml_model is absent at the config level (the full engine defaults are applied when the engine is
+    # built); an absent/None model resolves to the backend default.
+    assert resolve_model("mace", cfg["engine"].get("ml_model")) == "MACE-OMOL-0"
+
+
+def test_config_mm_only_needs_no_ml_region(tmp_path):
+    from fescout.config import load_config
+    (tmp_path / "t.prmtop").write_text("")
+    (tmp_path / "r.rst7").write_text("")
+    (tmp_path / "p.rst7").write_text("")
+    cfg = load_config(_write(tmp_path, """
+        topology: t.prmtop
+        reactant: r.rst7
+        product: p.rst7
+        cvs:
+          - {kind: distance, atoms: [[0, 1]], name: cv0}
+        engine: {mlip: mm}
+    """))
+    assert cfg["engine"]["mlip"] == "mm"
+    assert cfg["ml_region"] == []                       # defaulted, not required for a pure-MM run
+    assert resolve_md_precision(cfg["engine"]) == "mixed"
+
+
+def test_mm_prep_fingerprint_tracks_resolved_md_precision(tmp_path):
+    # md_precision: auto resolves to 'double' for ML/MM and 'mixed' for a pure mm run, so the MM-prep
+    # restart fingerprint must differ between mlip: mace and mlip: mm even though the raw token is 'auto'
+    # for both (otherwise a mace<->mm switch silently reuses endpoints prepared at the other precision).
+    from fescout.config import load_config
+    from fescout.pipeline import _expected_fp
+    for f in ("t.prmtop", "r.rst7", "p.rst7"):
+        (tmp_path / f).write_text("x")
+
+    def cfg(mlip):
+        return load_config(_write(tmp_path, f"""
+            topology: t.prmtop
+            reactant: r.rst7
+            product: p.rst7
+            ml_region: [0, 1, 2]
+            cvs: [{{kind: distance, atoms: [[0, 1]], name: cv0}}]
+            engine: {{mlip: {mlip}, md_precision: auto}}
+        """))
+
+    assert _expected_fp(cfg("mace"), tmp_path, "minimize", {}) != _expected_fp(cfg("mm"), tmp_path, "minimize", {})
+
+
+def test_config_rejects_bad_backend(tmp_path):
+    from fescout.config import load_config
+    with pytest.raises(ValueError):
+        load_config(_write(tmp_path, """
+            topology: t.prmtop
+            reactant: r.rst7
+            product: p.rst7
+            cvs: [{kind: distance, atoms: [[0, 1]], name: cv0}]
+            engine: {mlip: schnet}
+        """))

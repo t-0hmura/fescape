@@ -51,8 +51,10 @@ Then hand `complex.parm7`, `reactant.rst7`, `product.rst7` to fescout.
 
 ## Install
 
-fescout runs in a conda env carrying OpenMM + a MACE/UMA backend. Create it
-(`environment.yml` for MACE, `environment-uma.yml` for UMA), then:
+fescout runs in a conda env carrying OpenMM + one ML backend. The backends need incompatible
+dependency stacks (MACE pins e3nn 0.4; UMA/fairchem pins e3nn 0.6), so each has its own env —
+`environment.yml` (MACE), `environment-uma.yml` (UMA), `environment-orb.yml` (ORB). Pick the one for the
+backend you want (a pure-`mm` run works in any of them), then:
 
 ```bash
 pip install git+https://github.com/t-0hmura/fescout.git
@@ -84,13 +86,13 @@ downstream — including the other FES method and the committor, which share the
 | key | meaning |
 |---|---|
 | `topology` / `reactant` / `product` | MD-ready `parm7` + the two endpoint `rst7` (same topology) |
-| `ml_region` | 0-based atom indices of the reactive region (treated by the MLIP) |
+| `ml_region` | 0-based atom indices of the reactive region (treated by the MLIP); omit for a pure-`mm` run |
 | `cvs` | collective variables (`distance` / `distance_difference` / `torsion`) |
 | `restraint_force_k` | CV restraint force constant (kcal/mol per CV-unit²) |
 | `md.*` | MM prep — `minimize` / `equilibrate` (NVT→NPT descending restraints) / `release` |
 | `md.freeze_ml_region` | freeze the reactive region (mass 0) through **all** of MM prep so only the solvent relaxes (default `true`); pure-MM prep would otherwise collapse a not-yet-formed bond to the MM equilibrium length. `false` uses a soft `md.ml_restraint_k` restraint instead |
 | `md.restraints` | optional distance restraints during MM prep — `[{atoms: [i,j], k, r0?}]`; `r0` defaults to each endpoint's own input distance |
-| `engine` | `mlip: mace\|uma`, `ml_model`, `precision` (fp64 recommended), `platform`, `temperature_K` |
+| `engine` | `mlip` (`mace`\|`uma`\|`orb`\|`mm`), `ml_model`, `charge`/`spin` (ML-region total), `precision`, `md_precision`, `platform`, `temperature_K` — see **Backends** below |
 | `smwst` / `swarm` / `fes` | string-method / swarm / umbrella-MBAR sampling parameters |
 | `reaction_path.segments` | `umbrella`: fixed CV-space path (`from_cv`/`to_cv`/`n_windows`) |
 | `intermediates` | `string`: optional initial-path structures (same topology) |
@@ -98,6 +100,35 @@ downstream — including the other FES method and the committor, which share the
 
 The `engine`/`smwst`/`swarm`/`fes` blocks are the engine's own parameters; `md.*`, `reaction_path`,
 `committor`, `intermediates` are fescout's. The MBAR analysis temperature follows `engine.temperature_K`.
+
+### Backends
+
+Every ML backend is built as an energy+forces ASE calculator and driven inside the periodic OpenMM box
+through openmm-ml's `'ase'` MLPotential. The model families are the **OMol25-domain** foundation MLIPs, so a
+charged active site (e.g. the −2 chorismate or +1 SAM) is *in domain* — set `engine.charge`/`engine.spin`
+to the ML region's total charge and multiplicity (the model reads them each step via `atoms.info`).
+
+| `mlip` | library | default `ml_model` (selectable) | default `precision` |
+|---|---|---|---|
+| `mace` | mace-torch | `MACE-OMOL-0` (also `off:small…`, `mp:medium`, a local `.model`) | `fp32` |
+| `uma` | fairchem-core | `uma-s-1p2` (also `uma-s-1p1`, `uma-m-1p1`) — needs a HuggingFace token | `fp32` |
+| `orb` | orb-models | `orb_v3_conservative_omol` (conservative models only) | `fp32` |
+| `mm` | — (pure MM) | — | — |
+
+- **`precision`** (MLIP model precision): `auto` \| `fp32` \| `fp64`. **`auto` = `fp32` for every backend.**
+  The per-step cost is dominated by the MLIP forward (profiling: the openmm-ml bridge + MM box is only ~5–9 %
+  of a step), and **fp32 runs the forward ~1.6× (MACE-OMOL) to ~2.3× (ORB) faster** than fp64 with negligible
+  force error (measured: MACE 0.002 %, ORB 0.045 % of the max force). fescout does no finite-difference Hessian
+  (the reason `pdb2reaction` keeps MACE/ORB at fp64), so fp32 is the right MD default here. Pass
+  `engine.precision: fp64` for the higher-precision forward. Either way **keep `engine.md_precision: auto`
+  (= double)** — the model dtype and the OpenMM integrator precision are orthogonal (double integration keeps
+  the MD from NaN-ing; see below).
+- **`md_precision`** (OpenMM *platform* precision, separate from the model precision): `auto` \| `double` \|
+  `mixed` \| `single`. `auto` = `double` for an ML/MM run (mixed/single NaN the ML/MM MD) and `mixed` for a
+  pure `mm` run (fast and light).
+- **`mlip: mm`** runs the whole box at the AMBER (MM) level — no ML region, no ML env needed — for a system
+  too large for an ML region or a purely conformational free energy along the CVs. The MM topology is fixed,
+  so an `mm` run **cannot make or break a bond**.
 
 ## License
 
