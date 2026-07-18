@@ -13,7 +13,8 @@ topology: system.prmtop
 reactant: reactant.rst7        # MD-ready reactant coordinates (same topology as product)
 product:  product.rst7         # MD-ready product coordinates
 
-ml_region: [ ]                 # 0-based atom indices of the reactive region (the ML/QM-equivalent atoms)
+ml_region: [ ]                 # reactive region: 0-based atom indices, or {amber_mask: ":LIG"}, or
+                               # {residues: [N, ...]} (resolved via ParmEd against the topology)
 restraint_force_k: 60.0        # swarm CV restraint (kcal/mol per CV-unit^2)
 cvs:                           # swarmfes collective variables
   - {kind: distance, atoms: [[0, 1]], name: cv0}

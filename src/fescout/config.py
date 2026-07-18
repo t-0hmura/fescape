@@ -49,6 +49,11 @@ def load_config(path: str) -> Dict[str, Any]:
     for key in ("topology", "reactant", "product"):
         if not os.path.isabs(cfg[key]):
             cfg[key] = os.path.join(cfg["_root"], cfg[key])
+    # Resolve the ML region to a plain list of 0-based indices ONCE, so every stage consumes indices (they
+    # don't each re-resolve). Accepts a list, {amber_mask: ...}, or {residues: [...]}; the mask/residue forms
+    # load the (now absolute) topology via ParmEd, a plain list needs no topology.
+    from .cvsetup import resolve_ml_atoms
+    cfg["ml_region"] = resolve_ml_atoms(cfg["ml_region"], cfg["topology"])
     # `string`-only: optional initial-path intermediate structures (resolved like the endpoints)
     if cfg.get("intermediates"):
         cfg["intermediates"] = [p if os.path.isabs(p) else os.path.join(cfg["_root"], p)

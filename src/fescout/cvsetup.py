@@ -60,10 +60,11 @@ def _parmed():
 
 
 def resolve_ml_atoms(spec, topology: str) -> List[int]:
-    """The reactive (ML) region. spec: list of 0-based ints | {amber_mask: ":1-3"} | {residues: [1,2]}.
+    """The reactive (ML) region. spec: list of 0-based atom indices | {amber_mask: ":1-3"} | {residues: [1,2]}.
 
-    NOTE: ParmEd's ``:N`` mask selects the N-th residue by its *sequential* index, which is NOT
-    necessarily the PDB residue number — prefer an explicit index list when the numbering is ambiguous."""
+    ``residues`` and ParmEd's ``amber_mask`` ``:N`` both select the N-th residue by its 1-based SEQUENTIAL
+    position, which is NOT necessarily the PDB residue number — prefer an explicit 0-based index list when
+    the numbering is ambiguous (it is the one form that needs no topology)."""
     if isinstance(spec, (list, tuple)):
         return [int(a) for a in spec]
     parmed = _parmed()
@@ -72,10 +73,11 @@ def resolve_ml_atoms(spec, topology: str) -> List[int]:
         mask = parmed.amber.AmberMask(parm, spec["amber_mask"])
         return [i for i, sel in enumerate(mask.Selection()) if sel]
     if isinstance(spec, dict) and "residues" in spec:
+        # 1-based SEQUENTIAL residue position (like amber_mask ":N"), NOT the PDB residue number: in a
+        # solvated system waters/ions repeat residue numbers, so matching res.number over-selects.
         parm = parmed.load_file(topology)
         resids = set(int(r) for r in spec["residues"])
-        return [a.idx for res in parm.residues if (res.number in resids or res.idx + 1 in resids)
-                for a in res.atoms]
+        return [a.idx for res in parm.residues if res.idx + 1 in resids for a in res.atoms]
     raise ValueError(f"unrecognized ml_region spec: {spec!r}")
 
 

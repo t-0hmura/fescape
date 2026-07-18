@@ -221,6 +221,34 @@ def test_mm_prep_fingerprint_tracks_resolved_md_precision(tmp_path):
     assert _expected_fp(cfg("mace"), tmp_path, "minimize", {}) != _expected_fp(cfg("mm"), tmp_path, "minimize", {})
 
 
+def test_config_resolves_ml_region_spec(tmp_path, monkeypatch):
+    # load_config must route ml_region through resolve_ml_atoms (list | {amber_mask} | {residues}) so every
+    # stage gets a plain index list. Stub resolve_ml_atoms (the mask/residue forms need ParmEd) and check it
+    # receives the raw spec + the resolved absolute topology path.
+    import fescout.cvsetup as cv
+    from fescout.config import load_config
+    seen = {}
+
+    def fake_resolve(spec, topology):
+        seen["spec"] = spec
+        seen["topology"] = topology
+        return [7, 8, 9]
+
+    monkeypatch.setattr(cv, "resolve_ml_atoms", fake_resolve)
+    for f in ("t.prmtop", "r.rst7", "p.rst7"):
+        (tmp_path / f).write_text("")
+    cfg = load_config(_write(tmp_path, """
+        topology: t.prmtop
+        reactant: r.rst7
+        product: p.rst7
+        ml_region: {amber_mask: ":LIG"}
+        cvs: [{kind: distance, atoms: [[0, 1]], name: cv0}]
+    """))
+    assert seen["spec"] == {"amber_mask": ":LIG"}      # raw spec reached the resolver
+    assert seen["topology"].endswith("t.prmtop") and seen["topology"].startswith("/")  # resolved abs path
+    assert cfg["ml_region"] == [7, 8, 9]               # stages will consume indices, not the dict
+
+
 def test_config_rejects_bad_backend(tmp_path):
     from fescout.config import load_config
     with pytest.raises(ValueError):
