@@ -83,3 +83,80 @@ def test_g_factor_scaled_placement():
     assert 0.0 < g_cc < 1.0
     # a heavier (larger-radius) MM partner pulls the link-H closer to the ML atom -> smaller g.
     assert _g_factor(6, 16) < g_cc < _g_factor(6, 1)  # S vs C vs H as the MM partner
+
+
+# --- carve_mm_system + link-H on the real code path, no MLIP (openmm/ase only -> a conda CI job) ---
+
+def test_carve_mm_system_removes_ml_internal_keeps_boundary():
+    mm = pytest.importorskip("openmm")
+    from fescout.mlmm import carve_mm_system
+    system = mm.System()
+    for _ in range(4):
+        system.addParticle(12.0)
+    bond = mm.HarmonicBondForce()
+    bond.addBond(0, 1, 0.15, 1000.0)   # ML-ML (both in ML) -> must be removed
+    bond.addBond(1, 2, 0.15, 1000.0)   # boundary (1 ML, 2 MM) -> must be kept (part of E_ML-MM)
+    system.addForce(bond)
+    nb = mm.NonbondedForce()
+    for _ in range(4):
+        nb.addParticle(0.1, 0.3, 0.5)
+    system.addForce(nb)
+
+    carved = carve_mm_system(system, [0, 1])   # ML = {0, 1}
+    hb = next(f for f in carved.getForces() if isinstance(f, mm.HarmonicBondForce))
+    bonds = {tuple(sorted(hb.getBondParameters(k)[:2])) for k in range(hb.getNumBonds())}
+    assert (0, 1) not in bonds and (1, 2) in bonds
+    nbf = next(f for f in carved.getForces() if isinstance(f, mm.NonbondedForce))
+    exc = {tuple(sorted(nbf.getExceptionParameters(k)[:2])) for k in range(nbf.getNumExceptions())}
+    assert (0, 1) in exc                        # ML-ML nonbonded excluded (supplied by the ML potential)
+
+
+def test_link_h_force_redistribution_fd_with_stub_calc():
+    """Same finite-difference validator as the MACE smoke, but with a plain ASE Lennard-Jones calculator so
+    it runs with only openmm+ase (a conda CI job) — the Jacobian split is calc-independent."""
+    mm = pytest.importorskip("openmm")
+    app = pytest.importorskip("openmm.app")
+    pytest.importorskip("ase")
+    import numpy as np
+    from ase.calculators.lj import LennardJones
+    from openmm import unit
+    from fescout.mlmm import build_ml_force, find_boundary_bonds
+
+    top = app.Topology()
+    res = top.addResidue("ETH", top.addChain())
+    C, H = app.element.carbon, app.element.hydrogen
+    c1 = top.addAtom("C1", C, res); c2 = top.addAtom("C2", C, res)
+    hs = [top.addAtom(f"H{i}", H, res) for i in range(6)]
+    top.addBond(c1, c2)
+    for a in hs[:3]:
+        top.addBond(c1, a)
+    for a in hs[3:]:
+        top.addBond(c2, a)
+    pos = np.array([[0, 0, 0], [1.53, 0, 0], [-0.36, 1.03, 0], [-0.36, -0.51, 0.89],
+                    [-0.36, -0.51, -0.89], [1.89, -1.03, 0], [1.89, 0.51, 0.89],
+                    [1.89, 0.51, -0.89]], dtype=float)
+    ML = [0, 2, 3, 4]
+    assert find_boundary_bonds(top, ML) == [(0, 1)]
+
+    system = mm.System()
+    for _ in range(8):
+        system.addParticle(12.0)
+    system.addForce(build_ml_force(top, ML, LennardJones(), charge=0, spin=1))
+    ctx = mm.Context(system, mm.VerletIntegrator(1 * unit.femtoseconds),
+                     mm.Platform.getPlatformByName("CPU"))
+
+    def ef(p):
+        ctx.setPositions(p * 0.1)
+        st = ctx.getState(getEnergy=True, getForces=True)
+        return (st.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole),
+                np.array(st.getForces(asNumpy=True).value_in_unit(unit.kilojoule_per_mole / unit.nanometer)))
+
+    _, f0 = ef(pos)
+    assert np.abs(f0.sum(axis=0)).max() < 1e-4 * (np.abs(f0).max() + 1.0)   # net force conserved
+    d = 1e-4
+    for ai in (0, 1):   # C1 (ML frontier) + C2 (MM frontier, force is purely the link-H redistribution)
+        for k in range(3):
+            pp = pos.copy(); pp[ai, k] += d
+            pm = pos.copy(); pm[ai, k] -= d
+            f_fd = -(ef(pp)[0] - ef(pm)[0]) / (2 * d * 0.1)
+            assert abs(f0[ai, k] - f_fd) < 1e-2 * abs(f0).max() + 1e-3

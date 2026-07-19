@@ -2,21 +2,45 @@ name: CI
 on: [push, pull_request]
 
 jobs:
-  test:
+  # Thin job: fescout's orchestration / config / CV / box-math layer imports OpenMM, parmed and the MLIP
+  # stack lazily (only inside the stage/engine functions the tests stub out), so most of the suite runs on a
+  # CPU runner with no MD/ML stack. Install fescout WITHOUT deps (openmm/parmed/pymbar are conda-only), then
+  # add the thin libraries the importable path needs.
+  thin:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      # fescout's orchestration / config / box-math layer imports OpenMM, parmed and swarmfes lazily
-      # (only inside the stage functions, which the tests stub out), so the suite runs on a CPU runner
-      # with no GPU/MD stack. Install fescout itself WITHOUT deps (swarmfes is a private GPU package),
-      # then add only the thin libraries the importable code path needs.
+          python-version: ${{ matrix.python-version }}
       - name: Install (fescout core, no MD/ML deps)
         run: |
           python -m pip install --upgrade pip
           pip install --no-deps -e .
           pip install numpy scipy click pyyaml pytest
-      - name: Test
+      - name: Test (thin — MD/ML paths skip)
+        run: pytest -q
+
+  # Conda job: adds OpenMM + parmed + ASE + pymbar (conda-only) so the ML/MM engine CORE is exercised on
+  # CPU without a GPU/MLIP — carve_mm_system, the link-H force redistribution (finite-difference against a
+  # plain Lennard-Jones ASE calculator), and the parmed/pymbar-gated tests. The MACE/UMA/ORB backend smokes
+  # still skip (no MLIP weights on the runner).
+  conda:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mamba-org/setup-micromamba@v1
+        with:
+          environment-name: fescout-ci
+          create-args: >-
+            python=3.12 openmm parmed ase pymbar numpy scipy click pyyaml pytest
+      - name: Install fescout (no deps; the stack is from conda)
+        run: pip install --no-deps -e .
+      - name: Test (engine core on CPU — carve_mm_system + link-H FD)
         run: pytest -q

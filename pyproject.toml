@@ -28,7 +28,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]
-mace = ["mace-torch>=0.3.8"]   # MACE backend (pip); openmm-ml/openmm come from the conda env
+# ML-backend extras (pip); OpenMM/parmed/pymbar come from the conda env (environment*.yml), not here.
+mace = ["mace-torch>=0.3.8"]         # MACE backend
+uma = ["fairchem-core>=2.0"]         # UMA backend (needs e3nn>=0.5 -> its own env; see environment-uma.yml)
+orb = ["orb-models"]                 # ORB backend (no e3nn pin; rides either env)
 
 [project.scripts]
 fescout = "fescout.cli:main"
