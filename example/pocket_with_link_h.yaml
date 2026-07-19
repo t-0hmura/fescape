@@ -35,8 +35,12 @@ md:
 engine:
   mlip: mace
   ml_model: MACE-OMOL-0
-  charge: 0                    # TOTAL charge of the ML region INCLUDING each link-H (each adds 1 electron)
-  spin: 1                      # flip to 2 if an odd link-H count makes the electron count odd
+  charge: auto                 # derive the INTEGER ML-region charge from residue formal charges (amino acids
+                               # + ions + substrate) — the correct way for a pocket that cuts side chains;
+                               # summing MM partial charges over a backbone-cut region is non-integer. A
+                               # non-standard substrate uses round(its whole-residue charge), or override with
+                               # a top-level `ligand_charge: {RESNAME: q}`. (Set an explicit integer to pin it.)
+  spin: 1                      # multiplicity 2S+1; flip to 2 if the capped electron count is odd (checked)
   precision: auto
 
 smwst: {n_images: 16, n_iterations: 40}

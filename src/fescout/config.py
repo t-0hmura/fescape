@@ -75,6 +75,42 @@ def _validate_atom_indices(cfg: Dict[str, Any]) -> None:
                              f"(indices are 0-based; a negative index would wrap to the wrong atom).")
 
 
+def _resolve_engine_charge(cfg: Dict[str, Any]) -> None:
+    """Resolve ``engine.charge``. ``charge: auto`` derives the integer ML-region charge from RESIDUE formal
+    charges (the physically correct way — summing MM partial charges over a backbone-cut region gives a
+    non-integer and ignores the neutral link-H). An explicit integer is kept, but warns if it disagrees with
+    the residue-formal value (topology loadable). Skipped for a pure-mm run / empty region."""
+    from .backends import resolve_mlip
+    ch = cfg["engine"].get("charge", 0)
+    if resolve_mlip(cfg["engine"].get("mlip", "mace")) == "mm" or not cfg.get("ml_region"):
+        if ch == "auto":
+            cfg["engine"]["charge"] = 0
+        return
+    formal = None
+    if os.path.exists(cfg["topology"]) and os.path.exists(cfg["reactant"]):
+        try:
+            import parmed
+            from .cvsetup import formal_region_charge
+            parm = parmed.load_file(cfg["topology"], xyz=cfg["reactant"])
+            formal = formal_region_charge(parm, cfg["ml_region"], cfg.get("ligand_charge"))
+        except Exception:
+            formal = None
+    if ch == "auto":
+        if formal is None:
+            raise ValueError("engine.charge: auto needs a loadable topology + reactant to derive the "
+                             "ML-region charge from residue formal charges.")
+        cfg["engine"]["charge"] = formal
+    elif isinstance(ch, str):
+        raise ValueError(f"engine.charge {ch!r} is not an integer or 'auto'.")
+    elif formal is not None and int(ch) != formal:
+        warnings.warn(
+            f"engine.charge={ch} but the ML region's residue formal charge is {formal:+d}. Using your "
+            f"explicit {ch}. When the region cuts residues, the residue-formal value is the physically "
+            f"correct integer charge (partial-charge sums split a residue's charge across the cut) — set "
+            f"engine.charge: auto to use it, or ligand_charge:{{RESNAME: q}} for a non-standard residue.",
+            stacklevel=2)
+
+
 def load_config(path: str) -> Dict[str, Any]:
     with open(path) as fh:
         cfg = yaml.safe_load(fh) or {}
@@ -126,6 +162,7 @@ def load_config(path: str) -> Dict[str, Any]:
     from .cvsetup import resolve_ml_atoms
     cfg["ml_region"] = resolve_ml_atoms(cfg["ml_region"], cfg["topology"], coords=cfg["reactant"])
     _validate_atom_indices(cfg)   # best-effort CV + ml_region bounds check (skipped if topology unloadable)
+    _resolve_engine_charge(cfg)   # engine.charge: auto -> residue-formal-charge; warn on an explicit mismatch
     # `string`-only: optional initial-path intermediate structures (resolved like the endpoints)
     if cfg.get("intermediates"):
         cfg["intermediates"] = [p if os.path.isabs(p) else os.path.join(cfg["_root"], p)

@@ -98,3 +98,31 @@ def test_carbon_frontier_gate_raises_on_bond_to_hydrogen():
         _carbon_frontier_gate(_MockParm(a, [_MockBond(a[0], a[1])]), [0])
 
 
+def test_formal_region_charge_from_residue_tables():
+    # residue formal charges give an INTEGER ML charge even when the region cuts side chains, where a
+    # partial-charge sum would not: ASP(-1, table) + MG(+2, ion) + LIG(ligand -> round of its partials).
+    from fescout.cvsetup import formal_region_charge
+
+    class _Res:
+        def __init__(self, idx, name):
+            self.idx, self.name, self.atoms = idx, name, []
+
+    class _At:
+        def __init__(self, idx, res, charge=0.0, z=6):
+            self.idx, self.residue, self.charge, self.atomic_number = idx, res, charge, z
+
+    class _P:
+        def __init__(self, residues):
+            self.residues = residues
+            self.atoms = [a for r in residues for a in r.atoms]
+
+    asp = _Res(0, "ASP"); asp.atoms = [_At(0, asp, -0.3), _At(1, asp, -0.7)]   # side chain only, partials -1.0
+    mg = _Res(1, "MG"); mg.atoms = [_At(2, mg, 2.0, 12)]
+    lig = _Res(2, "LIG"); lig.atoms = [_At(3, lig, -1.4), _At(4, lig, -0.6)]   # non-standard -> round(-2.0)
+    parm = _P([asp, mg, lig])
+    # region touching all three residues -> ASP(-1) + MG(+2) + LIG(-2) = -1 (integer)
+    assert formal_region_charge(parm, [0, 2, 3]) == -1
+    # a ligand-charge override wins over the rounded partials
+    assert formal_region_charge(parm, [0, 2, 3], ligand_charges={"LIG": -3}) == -2
+
+

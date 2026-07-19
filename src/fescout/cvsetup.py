@@ -235,3 +235,31 @@ def read_positions_ang(coord_path: str, topology: str) -> np.ndarray:
     if parm.coordinates is None:
         raise ValueError(f"no coordinates read from {coord_path}")
     return np.asarray(parm.coordinates, float)
+
+
+def formal_region_charge(parm, ml_atoms, ligand_charges=None) -> int:
+    """Integer formal charge of the ML region from RESIDUE formal charges — the physically correct way to
+    charge a QM/ML region (p2r/mlmm do the same). For every residue with any atom in the region, add its
+    integer formal charge: a standard amino acid / ion from the tables (a charged residue carries its charge
+    on the side chain, so ``exclude_backbone`` keeps it, and a neutral link-H at the Cα-Cβ cut changes
+    nothing), else — a ligand / non-standard residue — the ``ligand_charges`` override or its whole-residue
+    partial-charge sum rounded to the nearest integer. Summing MM partial charges over a backbone-split atom
+    set instead gives a NON-integer (it splits a residue's charge across the cut and ignores the link-H)."""
+    from .resdata import AMINO_ACIDS, ION, WATER
+    lig = {str(k).upper(): int(v) for k, v in (ligand_charges or {}).items()}
+    res_idx = {parm.atoms[int(i)].residue.idx for i in ml_atoms}
+    total = 0
+    for ridx in sorted(res_idx):
+        res = parm.residues[ridx]
+        n = res.name.upper()
+        if n in AMINO_ACIDS:
+            total += AMINO_ACIDS[n]
+        elif n in ION:
+            total += ION[n]
+        elif n in WATER:
+            total += 0
+        elif n in lig:
+            total += lig[n]
+        else:   # ligand / non-standard: its whole-residue partial charges sum to its integer formal charge
+            total += round(sum(a.charge for a in res.atoms))
+    return int(total)
