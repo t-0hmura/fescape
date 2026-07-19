@@ -1,7 +1,7 @@
 """FEScout — Free Energy Surface Calculation via string Optimization, Umbrella sampling, and TS validation.
 
 Two MD-ready endpoint structures -> MM minimize / equilibrate / restraint-release -> ML/MM swarm-string
-FES (via the swarmfes library). Stage-orchestration design adapted from mdflow. See docs/DESIGN.md.
+FES via its built-in SMwST/FES engine. Stage-orchestration design adapted from mdflow. See docs/DESIGN.md.
 """
 from __future__ import annotations
 

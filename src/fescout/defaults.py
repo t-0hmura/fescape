@@ -1,7 +1,7 @@
 """Single source of truth for fescout defaults (mdflow-style). Merged with system.yaml.
 
 fescout owns the MM-prep blocks (md.*) + orchestration; the engine/smwst/swarm/fes blocks are passed
-straight through to the swarmfes library.
+straight through to the built-in SMwST/FES engine.
 """
 from __future__ import annotations
 

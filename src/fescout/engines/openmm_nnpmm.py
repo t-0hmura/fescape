@@ -8,7 +8,7 @@ backend MLIP (no openmm-ml, no TorchScript / NNPOps). CV restraints are OpenMM c
 parameters updated per iteration (no system rebuild).
 
 All heavy imports (openmm, torch, fairchem) are local so the rest of fescout imports without them. Unit
-bridge: OpenMM uses nm / kJ/mol; the swarmfes algorithm uses Angstrom (distance CVs), radian (torsion CVs)
+bridge: OpenMM uses nm / kJ/mol; the SMwST/FES algorithm uses Angstrom (distance CVs), radian (torsion CVs)
 and kcal/mol force constants.
 """
 from __future__ import annotations
@@ -42,7 +42,7 @@ def _import_openmm():
         return mm, app, unit
     except ImportError as exc:  # pragma: no cover
         raise ImportError(
-            "swarmfes needs the conda MD stack (OpenMM). Create it from environment.yml: "
+            "fescout needs the conda MD stack (OpenMM). Create it from environment.yml: "
             "`conda env create -f environment.yml`. Missing: " + str(exc)
         ) from exc
 

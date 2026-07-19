@@ -5,7 +5,7 @@
 # `exclude_backbone: true` then drops each protein main chain so only the side chains stay ML — turning
 # each cut from a polar peptide C-N into a clean Ca-Cb C-C bond, which a link-H caps for the ML potential
 # (its force is split exactly back onto the two real atoms). An odd number of link-H flips the electron
-# parity, so set `engine.spin` accordingly (checked at load).
+# parity, so set `engine.spin` accordingly (validated when the engine builds, before the run).
 #
 # Include a catalytic metal explicitly ({resname: [..., MG]}) so it is treated by the MLIP, not left as an
 # MM point charge next to the reacting atoms.

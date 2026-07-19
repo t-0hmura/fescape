@@ -17,8 +17,8 @@ end points share atoms and topology.
 
 A flat ordered list of idempotent stages (mirroring mdflow's `pipeline.py` design: skip if the sentinel
 output exists, `--from/--to`, `status`, restart-safe). **Everything runs in the full periodic solvent box
-with PME; nothing is ever frozen** (positional *restraints* during equilibration are fine — freezing is
-not).
+with PME.** During MM prep the reactive (ML) region is frozen (mass 0) by default
+(`md.freeze_ml_region`) so only the solvent relaxes; the FES production never freezes anything.
 
 ```
 MM_PREP = ["minimize", "equilibrate", "release"]   # shared, idempotent

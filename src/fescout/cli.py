@@ -16,7 +16,7 @@ product:  product.rst7         # MD-ready product coordinates
 ml_region: [ ]                 # reactive region: 0-based atom indices, or {amber_mask: ":LIG"}, or
                                # {residues: [N, ...]} (resolved via ParmEd against the topology)
 restraint_force_k: 60.0        # swarm CV restraint (kcal/mol per CV-unit^2)
-cvs:                           # swarmfes collective variables
+cvs:                           # fescout collective variables
   - {kind: distance, atoms: [[0, 1]], name: cv0}
   - {kind: distance, atoms: [[2, 3]], name: cv1}
 
@@ -31,7 +31,7 @@ md:                            # MM endpoint prep (OpenMM, full PME box, nothing
 # backends (all OMol25-domain, so charged active sites are in-domain — unlike neutral-organic MACE-OFF):
 #   mlip: mace  ml_model: MACE-OMOL-0             (mace-torch;  default; fp32 MD)
 #   mlip: uma   ml_model: uma-s-1p2               (fairchem; also uma-s-1p1 / uma-m-1p1; fp32; HF token)
-#   mlip: orb   ml_model: orb_v3_conservative_omol (orb-models; fp64)
+#   mlip: orb   ml_model: orb_v3_conservative_omol (orb-models; fp32)
 #   mlip: mm                                       (pure MM, NO ML — huge-system / conformational FES along
 #                                                    the CVs; cannot make or break a bond; ml_region optional)
 # precision (MLIP model): auto = fp32 (all backends; MD default, ~1.6-2.3x faster than fp64, no Hessian

@@ -7,8 +7,9 @@ product — H added, periodic solvent box + AMBER topology already built by you)
 **minimize → equilibrate → restraint-release** and then an **ML/MM swarm-string** free-energy calculation
 via its built-in swarm-string / FES engine, producing the reaction FES/PMF.
 
-Everything runs in the full periodic solvent box with PME; nothing is frozen (equilibration uses harmonic
-positional *restraints*, released before the production/ML/MM stages). The stage-orchestration design
+Everything runs in the full periodic solvent box with PME. During MM prep the reactive (ML) region is held
+(mass 0) by default (`md.freeze_ml_region`, so a not-yet-formed bond can't collapse to the MM length) while
+the solvent relaxes under descending harmonic *restraints*; the production/ML/MM FES never freezes anything. The stage-orchestration design
 (idempotent, restartable, `--from/--to`, `status`, one YAML) is adapted from `mdflow`.
 
 ## Pipeline
@@ -85,6 +86,21 @@ its fingerprint (the config that affects it + its inputs + its upstream stage) c
 `fes.window_steps`, a CV, an endpoint, or the topology automatically invalidates that stage and everything
 downstream — including the other FES method and the committor, which share the MM prep. Per-stage commands
 (`fescout minimize/equilibrate/release/swarm`) run one stage each and are idempotent unless `--force`.
+
+### Output
+
+Stages write next to the config. The headline number is the **PMF barrier** printed as
+`[string]/[umbrella] PMF barrier = X kcal/mol` (also in `fes.npz`), and the artifacts are:
+
+| path | what |
+|---|---|
+| `a_min/`, `b_eq/`, `c_release/` | MM-prep endpoint structures (`{R,P}/…rst7`) |
+| `d_swarm/` (string) · `d_umbrella/` (umbrella) | `fes.npz` (PMF `F_s` + `dF_s`, CV grid), `pmf.png`/`fes_2d.png`, and the extracted TS `ts_1.rst7 …` (one per barrier) + `ts_meta.json` |
+| `d_committor/committor.json` (`ts`) | committor **pB** per near-barrier frame; a validated TS sits at **pB ≈ 0.5** (a single `pB` of 0/1 means the frame is in a basin / the sampling is too small — use `n_shot_points > 1` for the distribution) |
+
+`fescout status -c system.yaml` prints per-stage completion. **All FES numbers are only as converged as the
+sampling** (`fes.window_steps`, `smwst.n_iterations`, `swarm.n_swarm`); the smoke-sized defaults are for a
+functional check, not a publishable ΔG‡.
 
 ### Config (`system.yaml`)
 

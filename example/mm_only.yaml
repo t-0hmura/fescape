@@ -26,4 +26,6 @@ fes:   {window_force: 40, window_steps: 100000, n_bins_s: 24, record_stride: 10}
 
 reaction_path:
   segments:
-    - {from_cv: [5.0, 3.14], to_cv: [12.0, -3.14], n_windows: 20}
+    # NB: +pi and -pi are the SAME point for a periodic (torsion) CV, so a path must move it to a
+    # genuinely different angle to rotate the dihedral (here pi -> -1.0 rad).
+    - {from_cv: [5.0, 3.14], to_cv: [12.0, -1.0], n_windows: 20}

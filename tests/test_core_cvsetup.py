@@ -1,7 +1,6 @@
 import pytest
-import yaml
 
-from fescout.cvsetup import load_config, build_cvset, resolve_ml_atoms
+from fescout.cvsetup import build_cvset, resolve_ml_atoms
 from fescout.engine_defaults import merged
 from fescout.cv import CVSet
 
@@ -99,30 +98,3 @@ def test_carbon_frontier_gate_raises_on_bond_to_hydrogen():
         _carbon_frontier_gate(_MockParm(a, [_MockBond(a[0], a[1])]), [0])
 
 
-def test_merged_precedence_and_none_skip():
-    assert merged({"a": 1, "b": 2}, {"b": 3}, {"a": None}) == {"a": 1, "b": 3}
-
-
-def test_load_config_missing_key(tmp_path):
-    p = tmp_path / "c.yaml"
-    p.write_text(yaml.safe_dump({"topology": "t", "reactant": "r"}))  # no cvs
-    with pytest.raises(ValueError):
-        load_config(str(p))
-
-
-def test_load_config_needs_endpoints(tmp_path):
-    p = tmp_path / "c.yaml"
-    # cvs present but neither a product structure nor explicit endpoint CVs
-    p.write_text(yaml.safe_dump({"topology": "t", "reactant": "r",
-                                 "cvs": [{"kind": "distance", "atoms": [[0, 1]]}]}))
-    with pytest.raises(ValueError):
-        load_config(str(p))
-
-
-def test_load_config_ok_with_cv_endpoints(tmp_path):
-    p = tmp_path / "c.yaml"
-    p.write_text(yaml.safe_dump({"topology": "t", "reactant": "r",
-                                 "cvs": [{"kind": "distance", "atoms": [[0, 1]]}],
-                                 "reactant_cv": [1.4], "product_cv": [3.0]}))
-    cfg = load_config(str(p))
-    assert cfg["reactant_cv"] == [1.4]

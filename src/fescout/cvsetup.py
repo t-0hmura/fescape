@@ -18,26 +18,11 @@ A run config (YAML) looks like:
 from __future__ import annotations
 
 import warnings
-from pathlib import Path
-from typing import Any, Dict, List
+from typing import List
 
 import numpy as np
-import yaml
 
 from .cv import CollectiveVariable, CVSet
-
-
-def load_config(path: str | Path) -> Dict[str, Any]:
-    with open(path) as fh:
-        cfg = yaml.safe_load(fh)
-    for key in ("topology", "reactant", "cvs"):
-        if key not in cfg:
-            raise ValueError(f"config missing required key: {key!r}")
-    # end points come from a product structure OR explicit CV values (reactant_cv/product_cv)
-    has_cv = cfg.get("reactant_cv") is not None and cfg.get("product_cv") is not None
-    if "product" not in cfg and not has_cv:
-        raise ValueError("config needs 'product' (a structure) or both 'reactant_cv' and 'product_cv'")
-    return cfg
 
 
 def build_cvset(specs: List[dict]) -> CVSet:
@@ -55,7 +40,7 @@ def _parmed():
         return parmed
     except ImportError as exc:  # pragma: no cover
         raise ImportError(
-            "swarmfes needs parmed for topology/coordinate handling — it is in environment.yml "
+            "fescout needs parmed for topology/coordinate handling — it is in environment.yml "
             "(`conda env create -f environment.yml`). Missing: " + str(exc)
         ) from exc
 
@@ -250,41 +235,3 @@ def read_positions_ang(coord_path: str, topology: str) -> np.ndarray:
     if parm.coordinates is None:
         raise ValueError(f"no coordinates read from {coord_path}")
     return np.asarray(parm.coordinates, float)
-
-
-TEMPLATE = """\
-# swarmfes run config (template). Atom indices are 0-based into the prmtop.
-topology: system.prmtop
-reactant: reactant.rst7
-product:  product.rst7
-
-# reactive (ML) region. Any of:
-#   [12, 13, ...]                         explicit 0-based indices
-#   {amber_mask: ":LIG"}                  ParmEd Amber mask     {residues: [8, 9]}  (1-based SEQUENTIAL)
-#   {ligand: true}                        the substrate (every non amino-acid / ion / water residue)
-#   {resname: [SAM, GPP]}                 by residue name
-#   {within: 3.0, of: {ligand: true}}     whole residues within 3 A of the center (of = any selector)
-#   {model_pdb: ml.pdb}                   atoms matching a carved ML-region PDB (reactant coordinates)
-# add `exclude_backbone: true` to keep only side chains (Ca-Cb link-H cuts) on protein residues.
-ml_region: {ligand: true}
-
-restraint_force_k: 30.0   # SMwST CV restraint, kcal/mol per CV-unit^2
-
-cvs:
-  - {kind: distance, atoms: [[0, 1]], name: cv0}
-  - {kind: distance, atoms: [[2, 3]], name: cv1}
-
-engine:
-  mlip: mace               # mace | uma | orb | mm  (mm = pure MM, no ML)
-  ml_model: MACE-OMOL-0    # backend default; uma: uma-s-1p2 | orb: orb_v3_conservative_omol
-  precision: auto          # MLIP model precision: auto (per-backend) | fp32 | fp64
-  md_precision: auto       # OpenMM platform precision: auto (double for ML/MM, mixed for mm) | double | mixed
-  temperature_K: 300.0
-  charge: 0                # ML-region TOTAL charge (all backends read it via atoms.info)
-  spin: 1                  # ML-region spin multiplicity
-  # task: omol             # UMA task head
-
-smwst: {n_images: 20, n_iterations: 100, converge_rms_cv: 0.02}
-swarm: {n_swarm: 20, swarm_steps: 10, equil_steps: 1000}
-fes:   {window_force: 20.0, window_steps: 100000, window_equil_steps: 10000, n_bins_s: 50}
-"""
