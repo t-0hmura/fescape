@@ -163,12 +163,15 @@ The MM box (OpenMM) and the MLIP (torch) choose their device **independently**, 
 on the OpenMM OpenCL platform while the MLIP runs on torch-CUDA on the same GPU. `engine.platform: auto`
 (the default) tries CUDA → OpenCL → CPU and **probes one force evaluation** on each, so a GPU whose driver
 is older than the CUDA toolkit (the OpenMM `CUDA_ERROR_UNSUPPORTED_PTX_VERSION`, which surfaces at the first
-kernel launch, not at context creation) falls back to OpenCL automatically instead of crashing.
+kernel launch, not at context creation) falls back to OpenCL automatically instead of crashing. **Caveat:**
+the probe is a force eval, but OpenMM's energy minimizer loads an extra kernel module the probe does not, so
+on some old-driver nodes the MM-prep `minimize` can still PTX-fail *through* the auto-fallback — pin
+`engine.platform: OpenCL` on such a node (OpenCL compiles per-device, so it has no PTX-version issue).
 
 | node | GPU / driver | OpenMM platform | `engine` |
 |---|---|---|---|
 | new-driver GPU | driver CUDA ≥ toolkit (e.g. RTX 3070 Ti / 595, H100) | CUDA | `platform: auto` |
-| old-driver GPU | RTX 3090 / driver 12.7 vs a CUDA-12.9 stack | OpenCL (auto-fallback) | `platform: auto` (or pin `OpenCL`); `md_precision: auto` (= double) |
+| old-driver GPU | RTX 3090 / driver 12.7 vs a CUDA-12.9 stack | OpenCL | **pin `platform: OpenCL`** (auto-fallback may not catch the minimize kernel); `md_precision: auto` (= double) |
 | Blackwell (sm 120) | RTX 5080 | CUDA if driver ≥ 12.9 **and** a torch build with sm 120 kernels (else "no kernel image" — fescout warns) | `platform: auto` |
 | no GPU / laptop | — | CPU | defaults fall to CPU; to force CPU on a GPU box set `engine: {platform: CPU, device: cpu}` |
 
