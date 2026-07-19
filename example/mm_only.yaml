@@ -1,0 +1,29 @@
+# Example: a pure-MM free energy (no ML region, no ML env needed).
+#
+# `mlip: mm` runs the whole box at the AMBER (MM) level — for a system too large for an ML region, or a
+# purely conformational free energy along the CVs. The MM topology is fixed, so an mm run CANNOT make or
+# break a bond; use it for conformational changes, binding/unbinding, or a large-system PMF. `ml_region`
+# is not needed.
+
+topology: complex.parm7
+reactant: stateA.rst7
+product:  stateB.rst7
+
+cvs:
+  - {kind: distance,   atoms: [[100, 2500]], name: dist}     # e.g. a ligand-pocket distance
+  - {kind: torsion,    atoms: [[10, 11, 12, 13]], name: chi} # e.g. a side-chain dihedral
+
+restraint_force_k: 40.0
+
+engine:
+  mlip: mm                    # pure MM — no ml_model / charge / ML env required
+  md_precision: auto          # = mixed for a pure-mm run (fast); double is only needed for ML/MM
+  temperature_K: 300.0
+
+smwst: {n_images: 16, n_iterations: 40}
+swarm: {n_swarm: 16, swarm_steps: 20, equil_steps: 1000}
+fes:   {window_force: 40, window_steps: 100000, n_bins_s: 24, record_stride: 10}
+
+reaction_path:
+  segments:
+    - {from_cv: [5.0, 3.14], to_cv: [12.0, -3.14], n_windows: 20}

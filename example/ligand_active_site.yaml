@@ -1,0 +1,45 @@
+# Example: an isolated substrate as the ML region (the common case).
+#
+# The reaction happens entirely within one non-protein molecule (a substrate/cofactor), so the whole
+# molecule is the ML region and NO covalent bond crosses the ML/MM boundary (no link-H needed). `{ligand:
+# true}` auto-selects it as the one residue that is not a standard amino acid / ion / water.
+#
+#   fescout umbrella -c ligand_active_site.yaml   # PMF along the fixed reaction coordinate + TS
+#   fescout string   -c ligand_active_site.yaml   # SMwST-optimized path + PMF + TS
+#   fescout ts       -c ligand_active_site.yaml   # committor (pB) validation of the extracted TS
+
+topology: complex.parm7        # MD-ready AMBER topology (protein FF + ligand GAFF2 + periodic water box)
+reactant: reactant.rst7        # equilibrated reactant coordinates (same topology)
+product:  product.rst7         # equilibrated product coordinates (same topology)
+
+ml_region: {ligand: true}      # the substrate = every residue not in the amino-acid / ion / water tables
+                               # (equivalently: {resname: [LIG]} or an explicit 0-based index list)
+
+# Reaction coordinate: the atom pairs whose distance changes most between reactant and product.
+cvs:
+  - {kind: distance, atoms: [[10, 25]], name: form_bond}    # a forming bond (shrinks R -> P)
+  - {kind: distance, atoms: [[10, 40]], name: break_bond}   # a breaking bond (grows R -> P)
+restraint_force_k: 60.0        # SMwST CV restraint (kcal/mol per CV-unit^2)
+
+engine:
+  mlip: mace                   # mace | uma | orb | mm
+  ml_model: MACE-OMOL-0        # OMol25-domain foundation MLIP (charge-aware)
+  charge: -2                   # ML-region TOTAL charge (e.g. a -2 dianion); the model reads it each step
+  spin: 1                      # ML-region spin multiplicity (2S+1)
+  precision: auto              # fp32 for MD (auto); md_precision auto = double for the OpenMM integrator
+
+smwst: {n_images: 16, n_iterations: 40}                # `string` only
+swarm: {n_swarm: 16, swarm_steps: 20, equil_steps: 1000}
+fes:   {window_force: 60, window_steps: 40000, n_bins_s: 24, record_stride: 10}
+
+# `umbrella`: the fixed reaction coordinate in CV space (one segment = concerted; several = multi-step).
+reaction_path:
+  segments:
+    - {from_cv: [3.4, 1.5], to_cv: [1.5, 3.3], n_windows: 16}
+
+# `ts`: committor basins (CV-space predicates) + shooting parameters.
+committor:
+  basin_R: {cv: form_bond, op: '>', val: 2.6}
+  basin_P: {cv: form_bond, op: '<', val: 2.0}
+  n_shots: 50
+  n_shot_points: 1

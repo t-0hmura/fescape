@@ -1,0 +1,53 @@
+# Example: an active-site pocket ML region that CUTS protein side chains (link-H).
+#
+# When catalytic residues participate (a general base/acid, a metal ligand), the ML region must include
+# their side chains. `{within: X, of: <center>}` grabs every whole residue within X A of the center;
+# `exclude_backbone: true` then drops each protein main chain so only the side chains stay ML — turning
+# each cut from a polar peptide C-N into a clean Ca-Cb C-C bond, which a link-H caps for the ML potential
+# (its force is split exactly back onto the two real atoms). An odd number of link-H flips the electron
+# parity, so set `engine.spin` accordingly (checked at load).
+#
+# Include a catalytic metal explicitly ({resname: [..., MG]}) so it is treated by the MLIP, not left as an
+# MM point charge next to the reacting atoms.
+
+topology: complex.parm7
+reactant: reactant.rst7
+product:  product.rst7
+
+# substrate + everything within 4 A of it, side chains only (backbone -> MM), plus the catalytic Mg:
+ml_region:
+  within: 4.0
+  of: {ligand: true}
+  exclude_backbone: true       # protein cut becomes Ca-Cb (link-H); ligand/ion/water are never trimmed
+# (a metal that must be in the ML region but sits just outside the radius can be added with an explicit
+#  index list or by widening `within`; verify the resolved region before a production run.)
+
+cvs:
+  - {kind: distance, atoms: [[10, 25]], name: form_bond}
+  - {kind: distance, atoms: [[10, 40]], name: break_bond}
+restraint_force_k: 60.0
+
+md:
+  # keep the reactive region rigid through MM prep so only the solvent relaxes (default); the ML potential
+  # governs it during the FES stages.
+  freeze_ml_region: true
+
+engine:
+  mlip: mace
+  ml_model: MACE-OMOL-0
+  charge: 0                    # TOTAL charge of the ML region INCLUDING each link-H (each adds 1 electron)
+  spin: 1                      # flip to 2 if an odd link-H count makes the electron count odd
+  precision: auto
+
+smwst: {n_images: 16, n_iterations: 40}
+swarm: {n_swarm: 16, swarm_steps: 20, equil_steps: 1000}
+fes:   {window_force: 60, window_steps: 40000, n_bins_s: 24, record_stride: 10}
+
+reaction_path:
+  segments:
+    - {from_cv: [3.0, 1.8], to_cv: [1.5, 3.3], n_windows: 16}
+
+committor:
+  basin_R: {cv: form_bond, op: '>', val: 2.4}
+  basin_P: {cv: form_bond, op: '<', val: 1.9}
+  n_shots: 50
