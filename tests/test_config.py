@@ -111,3 +111,48 @@ def test_load_config_keeps_absolute_paths(tmp_path):
     p.write_text(yaml.safe_dump(_min_cfg(topology="/abs/system.prmtop")))
     cfg = load_config(str(p))
     assert cfg["topology"] == "/abs/system.prmtop"
+
+
+def _write(tmp_path, cfg):
+    p = tmp_path / "system.yaml"
+    p.write_text(yaml.safe_dump(cfg))
+    return str(p)
+
+
+def test_reject_misspelled_engine_key(tmp_path):
+    # a typo'd engine.charge would otherwise be dropped and charge silently stay 0 -> wrong electronics
+    with pytest.raises(ValueError, match="charg"):
+        load_config(_write(tmp_path, _min_cfg(engine={"charg": -2})))
+
+
+def test_reject_unknown_key_in_any_block(tmp_path):
+    with pytest.raises(ValueError, match="n_iteration"):
+        load_config(_write(tmp_path, _min_cfg(smwst={"n_iteration": 200})))   # correct key is n_iterations
+
+
+def test_valid_engine_and_sampling_keys_accepted(tmp_path):
+    # the real keys (charge/spin/ml_model + sampling) must pass the unknown-key guard
+    cfg = load_config(_write(tmp_path, _min_cfg(
+        engine={"mlip": "uma", "ml_model": "uma-s-1p2", "charge": -2, "spin": 1},
+        smwst={"n_images": 8, "n_iterations": 20}, fes={"window_steps": 1000})))
+    assert cfg["engine"]["charge"] == -2 and cfg["smwst"]["n_images"] == 8
+
+
+@pytest.mark.parametrize("cvs", [
+    [{"kind": "distance", "atoms": [[0, 1], [2, 3]]}],       # distance wants 1 group
+    [{"kind": "distance", "atoms": [[0, 1, 2]]}],            # distance group needs 2 indices
+    [{"kind": "torsion", "atoms": [[0, 1, 2]]}],             # torsion group needs 4
+    [{"kind": "distance_difference", "atoms": [[0, 1]]}],    # needs 2 groups
+    [{"kind": "bogus", "atoms": [[0, 1]]}],                  # unknown kind
+])
+def test_reject_bad_cv_arity(tmp_path, cvs):
+    with pytest.raises(ValueError):
+        load_config(_write(tmp_path, _min_cfg(cvs=cvs)))
+
+
+def test_accept_valid_cv_kinds(tmp_path):
+    cvs = [{"kind": "distance", "atoms": [[0, 1]], "name": "d"},
+           {"kind": "distance_difference", "atoms": [[0, 1], [2, 3]]},
+           {"kind": "torsion", "atoms": [[0, 1, 2, 3]]}]
+    cfg = load_config(_write(tmp_path, _min_cfg(cvs=cvs)))
+    assert len(cfg["cvs"]) == 3

@@ -234,6 +234,14 @@ def save_rst7(context, prmtop: str, out_path: str) -> None:
     import parmed
     st = context.getState(getPositions=True)
     pos = st.getPositions(asNumpy=True).value_in_unit(unit.angstrom)
+    if not np.isfinite(np.asarray(pos)).all():
+        # A NaN'd MD would otherwise be written and pass the existence-only stage sentinel, silently
+        # corrupting the resumable pipeline (garbage FES downstream). Fail here with the likely cause.
+        raise ValueError(
+            f"non-finite coordinates when writing {out_path}: the MD produced NaN/Inf. Most common cause is "
+            f"a raw (never-equilibrated) input box, or too-aggressive equilibration. Pre-equilibrate the box "
+            f"(minimize -> gentle temperature ramp -> NPT) before handing it to fescout."
+        )
     bv = context.getState().getPeriodicBoxVectors(asNumpy=True).value_in_unit(unit.angstrom)
     s = parmed.load_file(prmtop)
     s.coordinates = np.asarray(pos)

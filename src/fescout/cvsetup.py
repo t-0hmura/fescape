@@ -92,6 +92,16 @@ def resolve_ml_atoms(spec, topology: str, coords: str | None = None) -> List[int
     if exclude_backbone:
         atoms = _exclude_backbone(parm, atoms)
     atoms = sorted(set(int(a) for a in atoms))
+    if not atoms:
+        # An empty ML region from a SELECTOR is always a mistake — a mistyped amber_mask/resname, or PDB
+        # residue numbers passed to {residues} (which wants 1-based SEQUENTIAL positions). Left unguarded it
+        # runs a full ML/MM campaign with a 0-atom ML region (a mislabeled MM run carrying a nonzero charge).
+        # (An explicit empty LIST is the pure-MM case and returns earlier, so this only fires on a selector.)
+        raise ValueError(
+            f"ml_region {spec!r} resolved to 0 atoms — check the selector: a mistyped amber_mask/resname, or "
+            f"PDB residue numbers where {{residues}} expects 1-based sequential positions. For a pure-MM run "
+            f"set engine.mlip: mm and omit ml_region."
+        )
     _carbon_frontier_gate(parm, atoms)
     return atoms
 

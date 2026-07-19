@@ -60,8 +60,17 @@ def run_equilibrate(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Pa
                                      device=dev, logger=logger)
     logger(f"[equilibrate {endpoint}] platform={plat}, {len(heavy)} restrained heavy atoms; NVT heat")
     ctx.setParameter("kpos", k_stiff)
-    ctx.setVelocitiesToTemperature(md["temperature_K"] * unit.kelvin, 20240601)
-    integ.step(_ps_to_steps(eq["nvt_ps"], dt))
+    # Gentle temperature ramp (low -> T over the nvt_ps window) rather than assigning full-T velocities in
+    # one shot: a raw (never-MD'd) box NaNs on the first NVT step when cold atoms are kicked straight to T.
+    T_final = md["temperature_K"]
+    nvt_steps = _ps_to_steps(eq["nvt_ps"], dt)
+    ramp = np.linspace(min(50.0, T_final), T_final, 6)
+    ctx.setVelocitiesToTemperature(ramp[0] * unit.kelvin, 20240601)
+    per = max(1, nvt_steps // len(ramp))
+    for T in ramp:
+        integ.setTemperature(float(T) * unit.kelvin)
+        integ.step(per)
+    integ.setTemperature(T_final * unit.kelvin)
     heated = ctx.getState(getPositions=True, getVelocities=True)
     del ctx, integ  # free the NVT context/GPU memory before building the NPT one (the State is independent)
 

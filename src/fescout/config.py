@@ -10,6 +10,70 @@ import yaml
 from .defaults import (MD_KW, ENGINE_KW, SMWST_KW, SWARM_KW, FES_KW, COMMITTOR_KW,
                        RESTRAINT_FORCE_K, deep_merge)
 
+# Allowed keys per config block. A key not here is a typo that deep_merge would silently drop (e.g.
+# `engine: {charg: -2}` leaves engine.charge at 0 -> wrong electronics, no error). Union both default
+# modules (defaults.* drives config; engine_defaults.* drives the engine/FES cores) so every real key is
+# accepted. The engine block also accepts these runtime keys the default dicts don't enumerate.
+_ENGINE_EXTRA = {"ml_model", "charge", "spin", "task", "device", "nonbonded_method", "backend"}
+_CV_ARITY = {"distance": (1, 2), "distance_difference": (2, 2), "torsion": (1, 4), "coordination": (None, 2)}
+
+
+def _allowed(name: str) -> set:
+    from . import engine_defaults as _ed
+    base = {"engine": set(ENGINE_KW) | set(_ed.ENGINE_KW) | _ENGINE_EXTRA,
+            "smwst": set(SMWST_KW) | set(_ed.SMWST_KW), "swarm": set(SWARM_KW) | set(_ed.SWARM_KW),
+            "fes": set(FES_KW) | set(_ed.FES_KW), "committor": set(COMMITTOR_KW)}
+    return base[name]
+
+
+def _reject_unknown_keys(name: str, block: Any) -> None:
+    if not isinstance(block, dict):
+        return
+    unknown = set(block) - _allowed(name)
+    if unknown:
+        raise ValueError(
+            f"unknown key(s) in the '{name}' block: {sorted(unknown)}. A misspelled key is silently dropped "
+            f"and the default used (e.g. 'charg' would leave engine.charge at 0). Allowed: {sorted(_allowed(name))}."
+        )
+
+
+def _validate_cvs(cvs: Any) -> None:
+    """Check every CV's kind + atom-group ARITY at load (a wrong arity otherwise fails deep in a stage)."""
+    if not isinstance(cvs, list):
+        raise ValueError("'cvs' must be a list of CV specs")
+    for i, sp in enumerate(cvs):
+        kind = sp.get("kind")
+        if kind not in _CV_ARITY:
+            raise ValueError(f"cv[{i}]: unknown kind {kind!r}; expected one of {sorted(_CV_ARITY)}")
+        groups = sp.get("atoms")
+        if not isinstance(groups, list) or not groups:
+            raise ValueError(f"cv[{i}] ({kind}): 'atoms' must be a non-empty list of atom groups")
+        n_groups, per_group = _CV_ARITY[kind]
+        if n_groups is not None and len(groups) != n_groups:
+            raise ValueError(f"cv[{i}] ({kind}): expected {n_groups} atom group(s), got {len(groups)}")
+        for g in groups:
+            if len(g) != per_group:
+                raise ValueError(f"cv[{i}] ({kind}): each atom group needs {per_group} indices, got {len(g)}: {g}")
+
+
+def _validate_atom_indices(cfg: Dict[str, Any]) -> None:
+    """Best-effort: if the topology is loadable, assert every CV + ml_region atom index is in range and
+    non-negative (a negative index silently numpy-wraps to the wrong atom). Skipped if parmed/topology
+    is unavailable (thin CI), so the check never breaks a metadata-only load."""
+    if not os.path.exists(cfg["topology"]):
+        return
+    try:
+        import parmed
+        natom = len(parmed.load_file(cfg["topology"]).atoms)
+    except Exception:
+        return
+    idxs = [(f"cv '{sp.get('name', sp['kind'])}'", a) for sp in cfg["cvs"] for g in sp["atoms"] for a in g]
+    idxs += [("ml_region", a) for a in (cfg.get("ml_region") or [])]
+    for where, a in idxs:
+        if not (0 <= int(a) < natom):
+            raise ValueError(f"{where}: atom index {a} out of range for topology with {natom} atoms "
+                             f"(indices are 0-based; a negative index would wrap to the wrong atom).")
+
 
 def load_config(path: str) -> Dict[str, Any]:
     with open(path) as fh:
@@ -23,6 +87,11 @@ def load_config(path: str) -> Dict[str, Any]:
         if key not in cfg:
             raise ValueError(f"system.yaml missing required key: {key!r}")
     cfg.setdefault("ml_region", [])
+    # Validate the RAW user blocks before deep_merge hides typos: reject unknown keys (a misspelled
+    # engine.charge is otherwise dropped -> wrong charge, no error) and check CV kind/arity.
+    for _blk in ("engine", "smwst", "swarm", "fes", "committor"):
+        _reject_unknown_keys(_blk, cfg.get(_blk))
+    _validate_cvs(cfg["cvs"])
     cfg["_root"] = os.path.dirname(os.path.abspath(path))
     cfg["_config_path"] = os.path.abspath(path)
     raw_fes = cfg.get("fes")  # capture the user's fes block before defaults are merged in
@@ -56,6 +125,7 @@ def load_config(path: str) -> Dict[str, Any]:
     # changed reactant / region re-resolves rather than reusing a stale set.
     from .cvsetup import resolve_ml_atoms
     cfg["ml_region"] = resolve_ml_atoms(cfg["ml_region"], cfg["topology"], coords=cfg["reactant"])
+    _validate_atom_indices(cfg)   # best-effort CV + ml_region bounds check (skipped if topology unloadable)
     # `string`-only: optional initial-path intermediate structures (resolved like the endpoints)
     if cfg.get("intermediates"):
         cfg["intermediates"] = [p if os.path.isabs(p) else os.path.join(cfg["_root"], p)
