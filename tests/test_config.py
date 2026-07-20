@@ -156,3 +156,18 @@ def test_accept_valid_cv_kinds(tmp_path):
            {"kind": "torsion", "atoms": [[0, 1, 2, 3]]}]
     cfg = load_config(_write(tmp_path, _min_cfg(cvs=cvs)))
     assert len(cfg["cvs"]) == 3
+
+
+def test_method_defaults_to_oniom(tmp_path):
+    cfg = load_config(_write(tmp_path, _min_cfg()))
+    assert cfg["engine"]["method"] == "oniom"          # subtractive ONIOM is the default
+
+
+def test_method_qmmm_accepted(tmp_path):
+    cfg = load_config(_write(tmp_path, _min_cfg(engine={"method": "qmmm"})))
+    assert cfg["engine"]["method"] == "qmmm"
+
+
+def test_method_unknown_rejected(tmp_path):
+    with pytest.raises(ValueError, match="method"):
+        load_config(_write(tmp_path, _min_cfg(engine={"method": "bogus"})))

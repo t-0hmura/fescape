@@ -238,3 +238,118 @@ def build_ml_force(topology, ml_atoms, calc, charge: int = 0, spin: int = 1):
     force = mm.PythonForce(compute)
     force.setUsesPeriodicBoundaryConditions(pbc)
     return force
+
+
+def build_oniom_force(topology, ml_atoms, calc, prmtop_path, charge: int = 0, spin: int = 1):
+    """Subtractive-ONIOM ``openmm.PythonForce``: ``E_ML^model - E_MM^model`` on the ML region (link-H caps
+    the ML calc only). Used ON TOP OF THE FULL, UNCARVED periodic MM system, so
+
+        E_total = E_MM^full,PBC  +  [ E_ML^model(ML+link-H, vacuum) - E_MM^model(ML-only, NoCutoff) ]
+
+    The ML-internal MM (bonded + nonbonded) is removed at the VACUUM (NoCutoff) level and replaced by the ML
+    potential, while the ML-MM, cross-region ML-ML, and ML periodic-IMAGE interactions all stay at MM level
+    inside ``E_MM^full`` (the vacuum model has no periodic images to subtract). So the MLIP never computes a
+    periodic image, and there is NO ``carve_mm_system`` — the full MM is a plain fast PME system with no
+    O(N^2) exceptions. ``E_MM^model`` is the ML atoms only (matching Amber params, no link-H — the link-H
+    lives purely in the ML high level, exactly as mlmm_toolkit's MLMMCore does)."""
+    import warnings
+
+    import ase.units
+    import numpy as np
+    import openmm as mm
+    import parmed
+    from ase import Atoms
+    from openmm import unit
+
+    NM_PER_ANG = 0.1
+    ml_idx = [int(a) for a in ml_atoms]
+    by_index = {a.index: a for a in topology.atoms()}
+    real_ml_idx = [i for i in ml_idx if by_index[i].element is not None]
+    if len(real_ml_idx) < len(ml_idx):
+        warnings.warn(f"{len(ml_idx) - len(real_ml_idx)} ML-region particle(s) are virtual sites; excluded "
+                      f"from the ML potential (kept as MM point charges in E_MM^full).", stacklevel=2)
+    ml_numbers = [by_index[i].element.atomic_number for i in real_ml_idx]
+    pbc = topology.getPeriodicBoxVectors() is not None
+
+    links = find_boundary_bonds(topology, ml_atoms)
+    link_ml_i = np.asarray([ml for ml, _ in links], dtype=int)
+    link_mm_i = np.asarray([mm_ for _, mm_ in links], dtype=int)
+    link_g = np.asarray([_g_factor(by_index[ml].element.atomic_number, by_index[mm_].element.atomic_number)
+                         for ml, mm_ in links], dtype=float)
+    n_ml, n_link = len(real_ml_idx), len(links)
+
+    _validate_charge_spin(ml_numbers + [1] * n_link, charge, spin)
+
+    # --- E_ML^model: ML potential on the capped fragment (ML atoms + link-H), in vacuum ---
+    ase_atoms = Atoms(numbers=ml_numbers + [1] * n_link, pbc=pbc, calculator=calc)
+    ase_atoms.info["charge"] = int(charge)
+    ase_atoms.info["spin"] = int(spin)
+
+    # --- E_MM^model: the ML atoms only, NoCutoff, with the SAME Amber parameters (parmed slice) ---
+    mparm = parmed.load_file(prmtop_path)
+    model_struct = mparm[real_ml_idx]                      # matching bonded/nonbonded params for the ML atoms
+    model_sys = model_struct.createSystem(nonbondedMethod=mm_app_nocutoff(), constraints=None, rigidWater=False)
+    _model_plat = _first_platform(mm, ("CPU", "Reference"))   # optimized CPU for the small model MM
+    model_ctx = mm.Context(model_sys, mm.VerletIntegrator(1.0 * unit.femtoseconds), _model_plat)
+
+    idx = np.asarray(real_ml_idx, dtype=int)
+    E_SCALE = 1.0 / (ase.units.kJ / ase.units.mol)
+    F_SCALE = 10.0 / (ase.units.kJ / ase.units.mol)
+    positions = np.empty((n_ml + n_link, 3), dtype=float)
+
+    def compute(state):
+        pos = state.getPositions(asNumpy=True).value_in_unit(unit.angstrom)
+        positions[:n_ml] = pos[idx]
+        if n_link:
+            r_ml = pos[link_ml_i]
+            vec = pos[link_mm_i] - r_ml
+            R = np.linalg.norm(vec, axis=1)
+            if np.any(R < 1e-6):
+                k = int(np.argmin(R))
+                raise ValueError(f"Degenerate ML/MM boundary bond ML={link_ml_i[k]}--MM={link_mm_i[k]}: "
+                                 f"{R[k]:.3e} A")
+            positions[n_ml:] = r_ml + link_g[:, None] * vec
+        ase_atoms.set_positions(positions)
+        if pbc:
+            ase_atoms.set_cell(state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(unit.angstrom))
+        # E_ML^model (eV -> kJ/mol) on ML + link-H
+        e_ml = float(ase_atoms.get_potential_energy(apply_constraint=False)) * E_SCALE
+        f_ml = np.asarray(ase_atoms.get_forces(apply_constraint=False), dtype=float) * F_SCALE  # kJ/mol/nm
+        # E_MM^model (already kJ/mol, kJ/mol/nm) on the ML atoms only
+        model_ctx.setPositions(pos[idx] * NM_PER_ANG)
+        mst = model_ctx.getState(getEnergy=True, getForces=True)
+        e_mm = mst.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
+        f_mm = np.asarray(mst.getForces(asNumpy=True).value_in_unit(unit.kilojoule_per_mole / unit.nanometer))
+
+        energy = e_ml - e_mm
+        forces = np.zeros((pos.shape[0], 3), dtype=float)
+        forces[idx] = f_ml[:n_ml] - f_mm                  # ML real atoms: F_ML - F_MM(model)
+        for k in range(n_link):                           # link-H force (ML only) via the scaled Jacobian
+            f_h = f_ml[n_ml + k]
+            forces[link_ml_i[k]] += (1.0 - link_g[k]) * f_h
+            forces[link_mm_i[k]] += link_g[k] * f_h
+        return energy, forces.astype(np.float32)
+
+    force = mm.PythonForce(compute)
+    force.setUsesPeriodicBoundaryConditions(pbc)
+    return force
+
+
+def mm_app_nocutoff():
+    import openmm.app as app
+    return app.NoCutoff
+
+
+def _first_platform(mm, names):
+    """Return the first available OpenMM Platform among ``names`` (falls back to the last).
+
+    The subtractive-ONIOM ``E_MM^model`` runs on a tiny ML-only system, so the optimized CPU platform is
+    both fast and exact; Reference is the always-present fallback. The choice never affects correctness
+    (both are double-precision exact) — only per-step speed."""
+    last = None
+    for name in names:
+        try:
+            return mm.Platform.getPlatformByName(name)
+        except Exception:
+            last = name
+    return mm.Platform.getPlatformByName(last)

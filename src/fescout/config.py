@@ -14,7 +14,7 @@ from .defaults import (MD_KW, ENGINE_KW, SMWST_KW, SWARM_KW, FES_KW, COMMITTOR_K
 # `engine: {charg: -2}` leaves engine.charge at 0 -> wrong electronics, no error). Union both default
 # modules (defaults.* drives config; engine_defaults.* drives the engine/FES cores) so every real key is
 # accepted. The engine block also accepts these runtime keys the default dicts don't enumerate.
-_ENGINE_EXTRA = {"ml_model", "charge", "spin", "task", "device", "nonbonded_method", "backend"}
+_ENGINE_EXTRA = {"ml_model", "charge", "spin", "task", "device", "nonbonded_method", "backend", "method"}
 _CV_ARITY = {"distance": (1, 2), "distance_difference": (2, 2), "torsion": (1, 4), "coordination": (None, 2)}
 
 

@@ -118,19 +118,31 @@ is in domain — unlike neutral-organic MACE-OFF. Two decoupled precision axes:
 AMBER (MM) level — for a system too large for an ML region, or a purely conformational FES along the CVs.
 The MM topology is fixed, so it cannot make or break a bond. `ml_region` is then optional.
 
-### ML/MM engine (`fescout/mlmm.py`) — additive mechanical embedding
+### ML/MM engine (`fescout/mlmm.py`) — two methods (`engine.method`)
 
-The mixed system is **additive**, `E = E_ML + E_MM + E_ML-MM`, *not* subtractive ONIOM (whose
-`E_MM(real) - E_MM(model)` cancellation is ill-defined under PBC/PME). `carve_mm_system` takes the pure-MM
-`System` and, via an XML round-trip, deletes every bonded term **internal** to the ML set (keeping
-boundary-crossing bond/angle/torsion terms — the bonded part of `E_ML-MM`) and excludes the ML-ML
-nonbonded pairs the ML potential actually supplies; `build_ml_force` adds a per-step `openmm.PythonForce`
-that evaluates `E_ML` on the ML region. **Only ML-ML pairs within the MLIP's receptive field are excluded**
-(`ml_cutoff = r_max × message-passing layers`, e.g. MACE-OMOL 6 Å × 3 = 18 Å): a pair farther apart than
-that gets zero from the local ML potential, so MM must keep it — excluding *every* ML-ML pair (the openmm-ml
-behaviour) would delete the interaction from both sides (~20 % of pairs in a 500-atom pocket, ~34 % in an
-850-atom one). Harmless for a region smaller than the receptive field; a real accuracy bug for a large
-active-site pocket. Mechanical embedding: the ML calculator sees
+Both methods are **mechanical embedding** (the ML calculator sees no external MM point charges) and share
+the link-H machinery; they differ in how the ML-internal MM energy is removed.
+
+**`method: oniom` (subtractive, DEFAULT).** `E = E_MM^full,PBC + [E_ML^model(ML+link-H, vacuum) −
+E_MM^model(ML-only, NoCutoff)]`. The full MM system is **unchanged** — a plain fast PME box, no exceptions —
+and a per-step `build_oniom_force` PythonForce removes the ML-internal MM at the *vacuum* level and adds the
+ML potential. The ML-MM, cross-region ML-ML and ML **periodic-image** interactions all stay at MM level in
+`E_MM^full` (the vacuum model has no images to subtract), so the MLIP never computes a periodic image and
+there is no `carve_mm_system`. This is the periodic mechanical-embedding form of ONIOM (cf. Kobayashi &
+Nanbu's PME-ONIOM); it is what a **large active-site pocket** under PBC wants. Validated by finite difference
+(forces = the exact gradient of `E_ML^model − E_MM^model`, link-H included).
+
+**`method: qmmm` (additive).** `E = E_ML + E_MM + E_ML-MM`. `carve_mm_system` takes the pure-MM `System` and
+deletes every bonded term **internal** to the ML set (keeping boundary-crossing terms = the bonded part of
+`E_ML-MM`) and excludes the ML-ML nonbonded pairs the ML potential supplies; `build_ml_force` adds `E_ML`.
+Simpler energy expression, but it excludes ML-ML nonbonded from the **periodic PME** MM: that is O(N²)
+exceptions (2.4× more at 495 atoms) plus a subtle ML-self-image treatment ONIOM sidesteps. **Only ML-ML
+pairs within the MLIP's receptive field are excluded** (`ml_cutoff = r_max × message-passing layers`, e.g.
+MACE-OMOL 6 Å × 3 = 18 Å): a pair farther apart gets zero from the local ML potential, so MM must keep it —
+excluding *every* pair (the openmm-ml behaviour) deletes the interaction from both sides (~20 % of pairs in a
+500-atom pocket, ~34 % at 850). Harmless for a region smaller than the receptive field.
+
+Common to both: the ML calculator sees
 only the ML atoms (no external MM point charges); the ML↔MM electrostatics are MM–MM point-charge terms in
 `E_ML-MM`.
 

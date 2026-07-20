@@ -144,31 +144,40 @@ class OpenMMEngine(MDEngine):
             # large for an ML region, or a purely conformational free energy along the CVs. The MM
             # topology is fixed, so an 'mm' run cannot make or break a bond.
             return mm_system
-        # fescout's own additive mechanical embedding (E_ML + E_MM + E_ML-MM), no openmm-ml. All ML backends
-        # (MACE-OMOL / UMA / ORB) are an energy+forces ASE calculator; carve_mm_system gives E_MM + E_ML-MM
-        # (ML-internal MM terms removed, ML-ML nonbonded excluded) and a per-step PythonForce adds E_ML on the
-        # ML region. Only the ml_atoms are handed to the calc (which carry real elements), so 4-point-water
-        # virtual sites (OPC EPW, element-less) need no special handling.
-        from ..mlmm import build_ml_force, carve_mm_system
         calc = build_ase_calculator(
             mlip, model=self.cfg.get("ml_model"), precision=self.cfg.get("precision", "auto"),
             device=self.cfg.get("device", "auto"), task=self.cfg.get("task", "omol"),
         )
-        # Exclude from MM only the ML-ML pairs the MLIP actually supplies (within its receptive field).
-        # Excluding every pair — the openmm-ml behaviour — deletes the interaction for pairs the model
-        # never computes: ~20 % of pairs in a 500-atom pocket, ~34 % in an 850-atom one.
+        charge, spin = int(self.cfg.get("charge", 0)), int(self.cfg.get("spin", 1))
+        method = self.cfg.get("method", "oniom")
+        if method == "oniom":
+            # Subtractive ONIOM (default): E = E_MM^full,PBC + [E_ML^model - E_MM^model]. The full MM is
+            # UNCHANGED (fast PME, no O(N^2) exceptions); the per-step PythonForce removes the ML-internal MM
+            # at the vacuum (NoCutoff) level and adds the ML potential. ML-MM, cross-region ML-ML and ML
+            # periodic-IMAGE interactions all stay at MM level in E_MM^full — the MLIP never computes an
+            # image. Best for a large active-site pocket under PBC.
+            from ..mlmm import build_oniom_force
+            mm_system.addForce(build_oniom_force(topology, self.ml_atoms, calc, self.prmtop_path, charge, spin))
+            return mm_system
+        if method != "qmmm":
+            raise ValueError(f"unknown engine.method {method!r}; use 'oniom' (default) or 'qmmm'")
+        # Additive mechanical-embedding ML/MM (E_ML + E_MM + E_ML-MM): carve_mm_system removes the ML-internal
+        # MM bonded terms and excludes the ML-ML nonbonded pairs the MLIP supplies (within its receptive
+        # field), and a per-step PythonForce adds E_ML. Simpler energy expression, but excluding ML-ML
+        # nonbonded from the PERIODIC PME MM is the O(N^2)-exception + ML-image awkwardness ONIOM avoids.
         from ..backends import receptive_field_ang
+        from ..mlmm import build_ml_force, carve_mm_system
         rf = receptive_field_ang(calc, mlip)
         if rf is None and positions_ang is not None and len(self.ml_atoms) > 200:
             warnings.warn(
                 f"{mlip}: receptive field unknown, so every ML-ML pair is excluded from MM. For an ML region "
                 f"of {len(self.ml_atoms)} atoms this deletes the interaction of any pair the model does not "
-                f"actually compute; prefer a region smaller than the MLIP's receptive field.", stacklevel=2)
+                f"actually compute; prefer method: oniom, or a region smaller than the receptive field.",
+                stacklevel=2)
         system = carve_mm_system(mm_system, self.ml_atoms,
                                  ml_cutoff=(rf if positions_ang is not None else None),
                                  positions_ang=positions_ang)
-        system.addForce(build_ml_force(topology, self.ml_atoms, calc,
-                                       int(self.cfg.get("charge", 0)), int(self.cfg.get("spin", 1))))
+        system.addForce(build_ml_force(topology, self.ml_atoms, calc, charge, spin))
         return system
 
     # --- CV restraint forces ---------------------------------------------------------------------

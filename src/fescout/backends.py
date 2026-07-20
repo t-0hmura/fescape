@@ -114,6 +114,9 @@ def validate_engine(engine_cfg: Dict[str, Any]) -> None:
     resolve_mlip(engine_cfg.get("mlip", "mace"))
     resolve_precision(engine_cfg.get("mlip", "mace"), engine_cfg.get("precision"))
     resolve_md_precision(engine_cfg)
+    m = engine_cfg.get("method", "oniom")
+    if m not in ("oniom", "qmmm"):
+        raise ValueError(f"unknown engine.method {m!r}; use 'oniom' (subtractive, default) or 'qmmm' (additive)")
 
 
 # --- ASE calculator factory (heavy imports local) ----------------------------------------------

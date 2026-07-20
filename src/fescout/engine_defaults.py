@@ -34,7 +34,8 @@ SWARM_KW: Dict[str, Any] = {
 # --- MD engine (OpenMM NNP/MM) -----------------------------------------------------------------
 ENGINE_KW: Dict[str, Any] = {
     "backend": "openmm",
-    "mlip": "mace",          # "mace" | "uma" | "orb" | "mm"  (mm = pure MM, no ML potential; the ML backends
+    "mlip": "mace",
+    "method": "oniom",     # "oniom" (subtractive, default) | "qmmm" (additive mechanical embedding)          # "mace" | "uma" | "orb" | "mm"  (mm = pure MM, no ML potential; the ML backends
                              # all run through fescout's own per-step PythonForce — see fescout.mlmm)
     "ml_model": None,        # backend model name; None => backend default (MACE-OMOL-0 / uma-s-1p2 /
                              # orb_v3_conservative_omol). See fescout.backends.DEFAULT_MODEL.
