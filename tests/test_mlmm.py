@@ -111,6 +111,32 @@ def test_carve_mm_system_removes_ml_internal_keeps_boundary():
     assert (0, 1) in exc                        # ML-ML nonbonded excluded (supplied by the ML potential)
 
 
+def test_carve_ml_cutoff_keeps_beyond_receptive_field_pairs():
+    """A ML-ML pair farther apart than the MLIP receptive field is NOT excluded from MM — the model returns
+    zero there, so MM must keep it or the interaction vanishes from BOTH sides."""
+    import numpy as np
+    mm = pytest.importorskip("openmm")
+    from fescout.mlmm import carve_mm_system
+    system = mm.System()
+    for _ in range(3):
+        system.addParticle(12.0)
+    nb = mm.NonbondedForce()
+    for _ in range(3):
+        nb.addParticle(0.1, 0.3, 0.5)
+    system.addForce(nb)
+    pos = np.array([[0, 0, 0], [3.0, 0, 0], [25.0, 0, 0]])   # d(0,1)=3<18; d(0,2)=25, d(1,2)=22 both >18
+    carved = carve_mm_system(system, [0, 1, 2], ml_cutoff=18.0, positions_ang=pos)
+    nbf = next(f for f in carved.getForces() if isinstance(f, mm.NonbondedForce))
+    exc = {tuple(sorted(nbf.getExceptionParameters(k)[:2])) for k in range(nbf.getNumExceptions())}
+    assert (0, 1) in exc            # within the receptive field -> excluded (the ML potential supplies it)
+    assert (0, 2) not in exc and (1, 2) not in exc   # beyond it -> left to MM (would otherwise vanish)
+    # ml_cutoff=None reproduces the openmm-ml behaviour (every ML-ML pair excluded)
+    carved_all = carve_mm_system(system, [0, 1, 2])
+    nbf2 = next(f for f in carved_all.getForces() if isinstance(f, mm.NonbondedForce))
+    exc_all = {tuple(sorted(nbf2.getExceptionParameters(k)[:2])) for k in range(nbf2.getNumExceptions())}
+    assert {(0, 1), (0, 2), (1, 2)} <= exc_all
+
+
 def test_link_h_force_redistribution_fd_with_stub_calc():
     """Same finite-difference validator as the MACE smoke, but with a plain ASE Lennard-Jones calculator so
     it runs with only openmm+ase (a conda CI job) — the Jacobian split is calc-independent."""

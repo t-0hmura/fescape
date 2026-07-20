@@ -13,6 +13,7 @@ and kcal/mol force constants.
 """
 from __future__ import annotations
 
+import warnings
 from typing import List, Optional, Sequence
 
 import numpy as np
@@ -93,7 +94,11 @@ class OpenMMEngine(MDEngine):
             nonbondedCutoff=self.cfg["nonbonded_cutoff_nm"] * unit.nanometer,
             constraints=constraints, rigidWater=True,
         )
-        system = self._make_mixed_system(prm.topology, mm_system)
+        # Reference geometry for the ML-ML exclusion criterion (which pairs the MLIP actually supplies).
+        ref_ang = (np.asarray(positions_ang, float) if positions_ang is not None
+                   else np.asarray(inpcrd.positions.value_in_unit(unit.angstrom)) if inpcrd is not None
+                   else None)
+        system = self._make_mixed_system(prm.topology, mm_system, positions_ang=ref_ang)
         self._add_cv_restraints(system)
         self.system = system
 
@@ -132,7 +137,7 @@ class OpenMMEngine(MDEngine):
             system, make_integrator, candidates=candidates, precision=prec, positions=pos, box=box)
         self._built = True
 
-    def _make_mixed_system(self, topology, mm_system):
+    def _make_mixed_system(self, topology, mm_system, positions_ang=None):
         mlip = resolve_mlip(self.cfg.get("mlip", "mace"))
         if mlip == "mm":
             # Pure MM: no ML potential. The whole box runs at the AMBER (MM) level — for a system too
@@ -149,7 +154,19 @@ class OpenMMEngine(MDEngine):
             mlip, model=self.cfg.get("ml_model"), precision=self.cfg.get("precision", "auto"),
             device=self.cfg.get("device", "auto"), task=self.cfg.get("task", "omol"),
         )
-        system = carve_mm_system(mm_system, self.ml_atoms)
+        # Exclude from MM only the ML-ML pairs the MLIP actually supplies (within its receptive field).
+        # Excluding every pair — the openmm-ml behaviour — deletes the interaction for pairs the model
+        # never computes: ~20 % of pairs in a 500-atom pocket, ~34 % in an 850-atom one.
+        from ..backends import receptive_field_ang
+        rf = receptive_field_ang(calc, mlip)
+        if rf is None and positions_ang is not None and len(self.ml_atoms) > 200:
+            warnings.warn(
+                f"{mlip}: receptive field unknown, so every ML-ML pair is excluded from MM. For an ML region "
+                f"of {len(self.ml_atoms)} atoms this deletes the interaction of any pair the model does not "
+                f"actually compute; prefer a region smaller than the MLIP's receptive field.", stacklevel=2)
+        system = carve_mm_system(mm_system, self.ml_atoms,
+                                 ml_cutoff=(rf if positions_ang is not None else None),
+                                 positions_ang=positions_ang)
         system.addForce(build_ml_force(topology, self.ml_atoms, calc,
                                        int(self.cfg.get("charge", 0)), int(self.cfg.get("spin", 1))))
         return system

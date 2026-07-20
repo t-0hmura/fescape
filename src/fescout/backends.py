@@ -353,3 +353,23 @@ def _build_orb(model: str, precision: str, device: str):
         if calc is not None:
             return calc
     raise ImportError("failed to build ORBCalculator from orb-models")  # pragma: no cover
+
+
+def receptive_field_ang(calc, mlip: str):
+    """The MLIP's RECEPTIVE FIELD in Angstrom: the distance beyond which the model provably returns zero
+    interaction between two atoms. For a message-passing MLIP that is ``r_max x n_layers`` (MACE-OMOL:
+    6.0 A x 3 = 18 A).
+
+    ``carve_mm_system`` uses it to exclude from MM only the ML-ML pairs the model actually supplies —
+    excluding a pair beyond this range would delete an interaction NEITHER side computes. Returns ``None``
+    when the value cannot be read from the calculator, in which case the caller must fall back to excluding
+    every ML-ML pair (correct only for a region smaller than the receptive field)."""
+    try:
+        if resolve_mlip(mlip) == "mace":
+            model = (getattr(calc, "models", None) or [None])[0] or getattr(calc, "model", None)
+            r_max = float(getattr(model, "r_max"))
+            layers = len(getattr(model, "interactions"))
+            return r_max * max(1, layers)
+    except Exception:
+        return None
+    return None

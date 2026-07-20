@@ -123,9 +123,14 @@ The MM topology is fixed, so it cannot make or break a bond. `ml_region` is then
 The mixed system is **additive**, `E = E_ML + E_MM + E_ML-MM`, *not* subtractive ONIOM (whose
 `E_MM(real) - E_MM(model)` cancellation is ill-defined under PBC/PME). `carve_mm_system` takes the pure-MM
 `System` and, via an XML round-trip, deletes every bonded term **internal** to the ML set (keeping
-boundary-crossing bond/angle/torsion terms — the bonded part of `E_ML-MM`) and excludes every ML-ML
-nonbonded pair (its LJ+Coulomb comes from the ML potential); `build_ml_force` adds a per-step
-`openmm.PythonForce` that evaluates `E_ML` on the ML region. Mechanical embedding: the ML calculator sees
+boundary-crossing bond/angle/torsion terms — the bonded part of `E_ML-MM`) and excludes the ML-ML
+nonbonded pairs the ML potential actually supplies; `build_ml_force` adds a per-step `openmm.PythonForce`
+that evaluates `E_ML` on the ML region. **Only ML-ML pairs within the MLIP's receptive field are excluded**
+(`ml_cutoff = r_max × message-passing layers`, e.g. MACE-OMOL 6 Å × 3 = 18 Å): a pair farther apart than
+that gets zero from the local ML potential, so MM must keep it — excluding *every* ML-ML pair (the openmm-ml
+behaviour) would delete the interaction from both sides (~20 % of pairs in a 500-atom pocket, ~34 % in an
+850-atom one). Harmless for a region smaller than the receptive field; a real accuracy bug for a large
+active-site pocket. Mechanical embedding: the ML calculator sees
 only the ML atoms (no external MM point charges); the ML↔MM electrostatics are MM–MM point-charge terms in
 `E_ML-MM`.
 

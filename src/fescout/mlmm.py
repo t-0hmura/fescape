@@ -69,14 +69,24 @@ def _validate_charge_spin(numbers: Sequence[int], charge: int, multiplicity: int
         )
 
 
-def carve_mm_system(system, ml_atoms, remove_constraints: bool = True):
+def carve_mm_system(system, ml_atoms, remove_constraints: bool = True,
+                    ml_cutoff=None, positions_ang=None):
     """Return a NEW System equal to E_MM + E_ML-MM (the input System is untouched).
 
     Must run on the pure-MM System BEFORE the ML ``PythonForce`` is added — XmlSerializer cannot serialize a
     PythonForce, and this uses an XML round-trip to genuinely delete the internal bonded terms (OpenMM's
-    HarmonicBond/Angle/PeriodicTorsion forces expose no removeBond/Angle/Torsion)."""
+    HarmonicBond/Angle/PeriodicTorsion forces expose no removeBond/Angle/Torsion).
+
+    ``ml_cutoff`` (Angstrom) is the MLIP's RECEPTIVE FIELD — the distance beyond which the model provably
+    returns zero interaction between two ML atoms (for MACE: ``r_max`` x message-passing layers). Only
+    ML-ML pairs closer than this are excluded from MM, because only those are actually supplied by the ML
+    potential; a more distant ML-ML pair is left to MM. Excluding *every* ML-ML pair (``ml_cutoff=None``,
+    the openmm-ml behaviour) silently DELETES the interaction for pairs the MLIP never computes — harmless
+    for a small compact region, but it loses ~20 % of pairs in a 500-atom active-site pocket and ~34 % in an
+    850-atom one. ``positions_ang`` (N,3) is required to apply the criterion."""
     import xml.etree.ElementTree as ET
 
+    import numpy as np
     import openmm as mm
 
     ml_set = set(int(a) for a in ml_atoms)
@@ -109,22 +119,29 @@ def carve_mm_system(system, ml_atoms, remove_constraints: bool = True):
                     constraints.remove(constraint)
     new_system = mm.XmlSerializer.deserialize(ET.tostring(root, encoding="unicode"))
 
-    # (b) exclude every ML-ML nonbonded pair so its LJ+Coulomb is not double-counted with E_ML. (OpenMM keeps
-    # the PME reciprocal-space correction for excluded pairs, subtracting the erf term at the particle charges.)
+    # (b) exclude the ML-ML nonbonded pairs the ML potential ACTUALLY supplies, so they are not double
+    # counted with E_ML. (OpenMM keeps the PME reciprocal-space correction for excluded pairs, subtracting
+    # the erf term at the particle charges.) A pair farther apart than the MLIP's receptive field is NOT
+    # excluded: the model returns zero there, so MM must keep it or the interaction vanishes entirely.
     ml_list = list(int(a) for a in ml_atoms)
+    pairs = [(ml_list[i], ml_list[j]) for i in range(len(ml_list)) for j in range(i)]
+    if ml_cutoff is not None:
+        if positions_ang is None:
+            raise ValueError("carve_mm_system: ml_cutoff needs positions_ang to measure ML-ML distances")
+        pos = np.asarray(positions_ang, dtype=float)
+        idx = np.asarray(ml_list, dtype=int)
+        d = np.linalg.norm(pos[idx][:, None, :] - pos[idx][None, :, :], axis=-1)
+        keep = d <= float(ml_cutoff)
+        pairs = [(ml_list[i], ml_list[j]) for i in range(len(ml_list)) for j in range(i) if keep[i, j]]
     for force in new_system.getForces():
         if isinstance(force, mm.NonbondedForce):
-            for i in range(len(ml_list)):
-                for j in range(i):
-                    force.addException(ml_list[i], ml_list[j], 0.0, 1.0, 0.0, True)  # replace an existing exc
+            for a1, a2 in pairs:
+                force.addException(a1, a2, 0.0, 1.0, 0.0, True)   # replace an existing exception
         elif isinstance(force, mm.CustomNonbondedForce):
             existing = set(tuple(force.getExclusionParticles(k)) for k in range(force.getNumExclusions()))
-            for i in range(len(ml_list)):
-                a1 = ml_list[i]
-                for j in range(i):
-                    a2 = ml_list[j]
-                    if (a1, a2) not in existing and (a2, a1) not in existing:
-                        force.addExclusion(a1, a2)
+            for a1, a2 in pairs:
+                if (a1, a2) not in existing and (a2, a1) not in existing:
+                    force.addExclusion(a1, a2)
     return new_system
 
 
