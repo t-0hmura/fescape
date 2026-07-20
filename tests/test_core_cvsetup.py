@@ -126,3 +126,44 @@ def test_formal_region_charge_from_residue_tables():
     assert formal_region_charge(parm, [0, 2, 3], ligand_charges={"LIG": -3}) == -2
 
 
+def test_within_excludes_solvent_water():
+    """The {within} radius must NOT sweep solvent water into the ML region: an MLIP cannot carry a water
+    virtual site (OPC EPW), and splitting the water double-counts its electrostatics in the ONIOM subtraction.
+    The whole water residue (incl. its EPW) is dropped, with a warning; nearby protein/ligand stay."""
+    pmd = pytest.importorskip("parmed")
+    import numpy as np
+    from fescout.cvsetup import _within_atoms
+
+    s = pmd.Structure()
+    for name, z, resname, resnum in [("C1", 6, "LIG", 1),
+                                     ("O", 8, "WAT", 2), ("H1", 1, "WAT", 2),
+                                     ("H2", 1, "WAT", 2), ("EPW", 0, "WAT", 2),
+                                     ("CA", 6, "ALA", 3), ("CB", 6, "ALA", 3)]:
+        s.add_atom(pmd.Atom(name=name, atomic_number=z), resname, resnum)
+    s.coordinates = np.array([[0, 0, 0], [1.5, 0, 0], [2.0, 0.5, 0], [2.0, -0.5, 0],
+                              [2.2, 0, 0], [1.0, 1.0, 0], [1.5, 1.5, 0]], float)
+    with pytest.warns(UserWarning, match="water"):
+        sel = _within_atoms(s, [0], 3.0)               # center on the ligand carbon
+    names = {s.atoms[i].name for i in sel}
+    assert names == {"C1", "CA", "CB"}                  # ligand + protein kept
+    assert not any(s.atoms[i].residue.name == "WAT" for i in sel)   # the whole water (incl. EPW) is gone
+
+
+def test_reject_virtual_sites_raises_on_extra_point():
+    """The safety net: a virtual site brought into the ML region by an explicit selector (e.g. resname naming
+    an OPC water) is rejected — an MLIP has no such particle, so it would be silently dropped from the ML
+    fragment while its charge stays in the full MM (double-counted). No virtual site -> silent pass."""
+    from fescout.cvsetup import _reject_virtual_sites
+
+    class _R:
+        def __init__(self, idx, name):
+            self.idx, self.name = idx, name
+
+    wat = _R(5, "WAT")
+    good = [_MockAtom(0, "O", 8, wat), _MockAtom(1, "H1", 1, wat)]
+    _reject_virtual_sites(_MockParm(good, []), [0, 1])          # real atoms only -> no error
+    withvs = good + [_MockAtom(2, "EPW", 0, wat)]               # atomic_number 0 = virtual site
+    with pytest.raises(ValueError, match="virtual-site"):
+        _reject_virtual_sites(_MockParm(withvs, []), [0, 1, 2])
+
+

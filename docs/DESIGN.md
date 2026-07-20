@@ -157,6 +157,15 @@ subsystem (charge unchanged; an odd boundary-bond count flips the electron-count
 validated at build, with an actionable error). This has no openmm-ml equivalent (openmm-ml has no link
 atoms), so it is validated by finite difference against the returned forces at the two frontier atoms.
 
+**No virtual sites in the ML region.** An MLIP has no extra-point particle, so a virtual site (e.g. an OPC
+water's EPW) cannot be in the ML region: it would be dropped from the ML fragment while its MM charge stayed
+in `E_MM^full`, double-counting its electrostatics (or mis-carving them in `qmmm`). The `{within}` selector
+therefore never sweeps a **solvent-water** residue into the region — bulk pocket waters belong at MM level in
+`E_MM^full`, and a specific catalytic water must be named explicitly — and `resolve_ml_atoms` rejects any
+virtual site brought in by an explicit selector. So the model-MM set exactly matches the ML real-atom set
+(the model-MM partial-charge sum stays non-integer under `exclude_backbone`, which is correct: the Cα-Cβ cut
+splits a residue's charge, and `E_MM^full` uses those same partials, so the pairwise terms still cancel).
+
 `backends.py` keeps every torch/mace/fairchem/orb import inside the per-backend builder, so the module (and
 the `resolve_*` logic the CPU tests cover) imports under the thin CI environment.
 
