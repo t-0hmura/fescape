@@ -73,6 +73,9 @@ FES_KW: Dict[str, Any] = {
     "n_bins_s": 50,          # bins along the path progress coordinate s in [0,1]
     "temperature_K": 300.0,
     "record_stride": 0,      # if >0 (and a recorder is supplied), record energy+CV+coords every N steps
+    "mbar_device": "auto",   # MBAR (pymbar/JAX) solve device: "auto"/"gpu" run on the GPU (fast), "cpu" forces
+                             # the CPU. GPU runs WITHOUT XLA's default ~75%-VRAM preallocation, so it coexists
+                             # with the resident MLIP instead of OOM-ing at the end of a run.
 }
 
 

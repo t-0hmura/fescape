@@ -150,6 +150,10 @@ def load_config(path: str) -> Dict[str, Any]:
             f"fes.temperature_K ({cfg['fes']['temperature_K']}) != engine.temperature_K ({engine_temp}); "
             "the PMF will be reweighted at a different temperature than it was sampled at.",
             stacklevel=2)
+    # Fail fast on a bad MBAR device (else the error would surface only at the end-of-run MBAR solve).
+    _mbar_dev = str(cfg["fes"].get("mbar_device", "auto")).lower()
+    if _mbar_dev not in ("auto", "gpu", "cpu"):
+        raise ValueError(f"fes.mbar_device {cfg['fes']['mbar_device']!r} must be 'auto', 'gpu', or 'cpu'.")
     # resolve relative input paths against the config dir
     for key in ("topology", "reactant", "product"):
         if not os.path.isabs(cfg[key]):

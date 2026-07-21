@@ -51,7 +51,7 @@ SWARM_KW: Dict[str, Any] = {"n_swarm": 20, "swarm_steps": 20, "equil_steps": 200
 # record_stride: energy + structure are recorded every N production steps (string & umbrella), feeding
 # TS extraction and the committor shooting ensemble.
 FES_KW: Dict[str, Any] = {"window_force": 60.0, "window_steps": 200000, "window_equil_steps": 20000,
-                          "n_bins_s": 50, "record_stride": 10}
+                          "n_bins_s": 50, "record_stride": 10, "mbar_device": "auto"}
 # committor (the `ts` command): shoot unbiased trajectories from the TS, classify into the R / P basins.
 COMMITTOR_KW: Dict[str, Any] = {"n_shots": 100, "max_steps": 5000, "check_every": 50, "n_shot_points": 1,
                                 "basin_R": None, "basin_P": None}

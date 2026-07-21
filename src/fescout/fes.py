@@ -78,17 +78,41 @@ def run_umbrella(engine: MDEngine, cvset: CVSet, string: String, k, fes_kw: dict
 
 
 # --- PMF via MBAR ------------------------------------------------------------------------------
+def _configure_mbar_device(device: str) -> None:
+    """Point pymbar's JAX backend at the requested device, BEFORE ``from pymbar import FES`` triggers the
+    jax import (env is only read at jax init). ``auto``/``gpu`` keep MBAR on the GPU (fast); ``cpu`` forces
+    the CPU. Either way XLA's default preallocation is turned OFF: on the GPU it otherwise grabs ~75 % of
+    VRAM on first use and OOMs against the resident MLIP (torch), which is what forced the v1 fallback. The
+    MBAR system (K windows x N samples) is small, so on-demand allocation is ample."""
+    import os
+    import sys
+    dev = str(device or "auto").lower()
+    if dev not in ("auto", "gpu", "cpu"):
+        raise ValueError(f"fes.mbar_device {device!r} must be 'auto', 'gpu', or 'cpu'")
+    os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")  # honour an explicit outer override
+    if dev == "cpu":
+        os.environ["JAX_PLATFORM_NAME"] = "cpu"
+    else:                                     # gpu / auto: let jax pick the GPU (auto falls back to CPU itself)
+        os.environ.pop("JAX_PLATFORM_NAME", None)
+    if "jax" in sys.modules:
+        warnings.warn(
+            f"jax was imported before the MBAR device was set to {dev!r}; the device / no-preallocate "
+            "setting may not take effect this process. Set fes.mbar_device before the first MBAR call.",
+            stacklevel=2)
+
+
 def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
              fes_kw: dict | None = None, lam: float | None = None) -> dict:
     """PMF(s) (and 2D F(z) if nCV==2) from umbrella samples via pymbar.
 
     samples[k]: (n_k, nCV) CV samples from window k restrained at centers[k] with force k (per CV)."""
+    cfg = merged(FES_KW, fes_kw)
+    _configure_mbar_device(cfg["mbar_device"])   # set JAX/XLA env BEFORE pymbar imports jax
     try:
         from pymbar import FES
     except Exception as exc:  # pragma: no cover - exercised only without pymbar
         raise ImportError("fes_mbar requires pymbar (pip install pymbar)") from exc
 
-    cfg = merged(FES_KW, fes_kw)
     kT = KB_KCAL * cfg["temperature_K"]
     K = len(samples)
     centers = np.asarray(centers, float)

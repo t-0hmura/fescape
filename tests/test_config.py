@@ -171,3 +171,37 @@ def test_method_qmmm_accepted(tmp_path):
 def test_method_unknown_rejected(tmp_path):
     with pytest.raises(ValueError, match="method"):
         load_config(_write(tmp_path, _min_cfg(engine={"method": "bogus"})))
+
+
+def test_mbar_device_defaults_to_auto(tmp_path):
+    cfg = load_config(_write(tmp_path, _min_cfg()))
+    assert cfg["fes"]["mbar_device"] == "auto"     # MBAR runs on the GPU by default (no VRAM preallocation)
+
+
+@pytest.mark.parametrize("dev", ["gpu", "cpu", "auto"])
+def test_mbar_device_accepted(tmp_path, dev):
+    cfg = load_config(_write(tmp_path, _min_cfg(fes={"mbar_device": dev})))
+    assert cfg["fes"]["mbar_device"] == dev
+
+
+def test_mbar_device_unknown_rejected_at_load(tmp_path):
+    # a bad device must fail at load, not after 15 h of sampling when the MBAR solve finally runs
+    with pytest.raises(ValueError, match="mbar_device"):
+        load_config(_write(tmp_path, _min_cfg(fes={"mbar_device": "tpu"})))
+
+
+def test_configure_mbar_device_sets_jax_env(monkeypatch):
+    from fescout.fes import _configure_mbar_device
+    # cpu -> force the CPU platform; preallocation off either way so MBAR coexists with the resident MLIP
+    monkeypatch.delenv("JAX_PLATFORM_NAME", raising=False)
+    monkeypatch.delenv("XLA_PYTHON_CLIENT_PREALLOCATE", raising=False)
+    _configure_mbar_device("cpu")
+    assert __import__("os").environ["JAX_PLATFORM_NAME"] == "cpu"
+    assert __import__("os").environ["XLA_PYTHON_CLIENT_PREALLOCATE"] == "false"
+    # gpu/auto -> do NOT pin the platform to cpu (let jax pick the GPU); preallocation still off
+    monkeypatch.setenv("JAX_PLATFORM_NAME", "cpu")
+    _configure_mbar_device("gpu")
+    assert "JAX_PLATFORM_NAME" not in __import__("os").environ
+    assert __import__("os").environ["XLA_PYTHON_CLIENT_PREALLOCATE"] == "false"
+    with pytest.raises(ValueError, match="mbar_device"):
+        _configure_mbar_device("tpu")
