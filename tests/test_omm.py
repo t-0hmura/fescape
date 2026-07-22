@@ -84,3 +84,18 @@ def test_ml_region_water_atoms_selects_whole_residues():
     # a pure-MM run has no ML-region semantics: constraints there are legitimate
     eng_mm = OpenMMEngine(cvset, "unused.parm7", [0, 1, 2, 4], engine_kw={"mlip": "mm"})
     assert eng_mm._ml_region_water_atoms(topo) == set()
+
+
+def test_engine_state_round_trips_through_a_file(tmp_path):
+    """Array tasks share one chained initialization by reading the seed state their window needs."""
+    pytest.importorskip("openmm")
+    from fescout.engines.openmm_nnpmm import OpenMMEngine
+    pos = np.random.default_rng(0).normal(size=(17, 3))
+    box = np.diag([3.1, 3.2, 3.3])
+    p = tmp_path / "state_0003.npz"
+    OpenMMEngine.save_state_to((pos, box), p)
+    got_pos, got_box = OpenMMEngine.load_state_from(p)
+    np.testing.assert_allclose(got_pos, pos)
+    np.testing.assert_allclose(got_box, box)
+    with pytest.raises(FileNotFoundError, match="no seed state"):
+        OpenMMEngine.load_state_from(tmp_path / "missing.npz")

@@ -14,6 +14,7 @@ and kcal/mol force constants.
 from __future__ import annotations
 
 import warnings
+from pathlib import Path
 from typing import List, Optional, Sequence
 
 import numpy as np
@@ -344,6 +345,26 @@ class OpenMMEngine(MDEngine):
         pos, box = state
         self.context.setPeriodicBoxVectors(*(box * unit.nanometer))
         self.context.setPositions(pos * unit.nanometer)
+
+    # --- persistence, so independent processes can share one chained initialization ----------------
+    # The chained restrained equilibration that seeds umbrella windows is inherently serial (window i
+    # starts from window i-1), but the PRODUCTION sampling of each window is independent. Writing the seed
+    # states once lets a scheduler array task load only its own window and run it on its own GPU.
+    @staticmethod
+    def save_state_to(state, path) -> None:
+        from ..fes import atomic_save_npz
+        pos, box = state
+        atomic_save_npz(Path(path), positions_nm=np.asarray(pos, float), box_nm=np.asarray(box, float))
+
+    @staticmethod
+    def load_state_from(path):
+        p = Path(path)
+        if not p.exists():
+            raise FileNotFoundError(
+                f"no seed state at {p}. Run the preparation step (MM prep + chained window "
+                "initialization) before launching per-window array tasks.")
+        d = np.load(p)
+        return (np.asarray(d["positions_nm"], float), np.asarray(d["box_nm"], float))
 
 
 def _add_globals(force, kname, cname):
