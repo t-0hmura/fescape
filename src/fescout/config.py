@@ -56,6 +56,41 @@ def _validate_cvs(cvs: Any) -> None:
                 raise ValueError(f"cv[{i}] ({kind}): each atom group needs {per_group} indices, got {len(g)}: {g}")
 
 
+def _resolve_ml_region_union(cfg: dict) -> list:
+    """Resolve ml_region to one fixed atom list, taking the UNION over every endpoint for a
+    coordinate-based selector.
+
+    A ``{within: r, of: ...}`` region resolved from the reactant alone omits any residue that only comes
+    within r of the reactive centre later — that residue would then stay MM for the whole reaction even
+    though it is in contact at the transition state or product. The ML atom set must nevertheless be FIXED
+    during dynamics (a membership that changes with geometry makes the Hamiltonian discontinuous), so the
+    union is computed once here and every stage consumes the same indices. Non-coordinate selectors (an
+    explicit list, amber_mask, residues, resname, ligand) do not depend on geometry and resolve once.
+    """
+    from .cvsetup import resolve_ml_atoms
+    spec = cfg["ml_region"]
+    coord_based = isinstance(spec, dict) and ({"within", "model_pdb"} & set(spec))
+    # `intermediates` are still config-relative at this point (they are made absolute further down), so
+    # only paths that actually exist are consulted; a missing one must not break the load.
+    endpoints = [cfg["reactant"]] if not coord_based else [
+        c for c in [cfg["reactant"], cfg.get("product"), *(cfg.get("intermediates") or [])]
+        if c and os.path.exists(c)
+    ] or [cfg["reactant"]]
+    resolved, per_endpoint = set(), {}
+    for c in endpoints:
+        got = resolve_ml_atoms(spec, cfg["topology"], coords=c)
+        per_endpoint[c] = len(got)
+        resolved |= set(int(a) for a in got)
+    out = sorted(resolved)   # sorted + deduplicated: parmed slices the model system in topology order,
+                             # so an unsorted list would pair coordinates with the wrong model atoms
+    if coord_based and len(per_endpoint) > 1 and len(set(per_endpoint.values())) > 1:
+        warnings.warn(
+            f"ml_region {spec} resolves to different atom counts per endpoint "
+            f"({ {os.path.basename(k): v for k, v in per_endpoint.items()} }); using their union of "
+            f"{len(out)} atoms so the ML region is identical in every window.", stacklevel=2)
+    return out
+
+
 def _validate_atom_indices(cfg: Dict[str, Any]) -> None:
     """Best-effort: if the topology is loadable, assert every CV + ml_region atom index is in range and
     non-negative (a negative index silently numpy-wraps to the wrong atom). Skipped if parmed/topology
@@ -163,8 +198,7 @@ def load_config(path: str) -> Dict[str, Any]:
     # {model_pdb}; the coordinate-based forms ({within}/{model_pdb}) define the region from the REACTANT
     # geometry (one fixed set for R and P). The resolved list is part of every stage's fingerprint, so a
     # changed reactant / region re-resolves rather than reusing a stale set.
-    from .cvsetup import resolve_ml_atoms
-    cfg["ml_region"] = resolve_ml_atoms(cfg["ml_region"], cfg["topology"], coords=cfg["reactant"])
+    cfg["ml_region"] = _resolve_ml_region_union(cfg)
     _validate_atom_indices(cfg)   # best-effort CV + ml_region bounds check (skipped if topology unloadable)
     _resolve_engine_charge(cfg)   # engine.charge: auto -> residue-formal-charge; warn on an explicit mismatch
     # `string`-only: optional initial-path intermediate structures (resolved like the endpoints)

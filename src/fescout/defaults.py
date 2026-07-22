@@ -58,7 +58,11 @@ FES_KW: Dict[str, Any] = {"window_force": 60.0, "window_steps": 200000, "window_
                           "n_bins_s": 50, "record_stride": 10, "mbar_device": "auto"}
 # committor (the `ts` command): shoot unbiased trajectories from the TS, classify into the R / P basins.
 COMMITTOR_KW: Dict[str, Any] = {"n_shots": 100, "max_steps": 5000, "check_every": 50, "n_shot_points": 1,
-                                "basin_R": None, "basin_P": None}
+                                "basin_R": None, "basin_P": None,
+                                # optional [{basin_R, basin_P}, ...], one per extracted TS in order: a
+                                # multi-step reaction needs ADJACENT basins (TS1: R<->I, TS2: I<->P), not
+                                # one global R/P pair applied to every transition state.
+                                "basins": None}
 
 
 def deep_merge(base: dict, override: dict | None) -> dict:

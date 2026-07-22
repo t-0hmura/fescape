@@ -80,6 +80,8 @@ FES_KW: Dict[str, Any] = {
     "estimator": "mbar",     # "mbar" (umbrella along string) | "meanforce" (TI along string)
     "window_force": 20.0,    # umbrella force constant (kcal/mol/Å^2 for distance CVs)
     "window_steps": 100000,  # production steps per umbrella window (~0.2 ns at 2 fs)
+    "window_steps_by_index": None,  # optional {index: steps} override, so a barrier region can be sampled
+                                    # longer than a flat basin without lengthening every window
     "window_equil_steps": 10000,
     "pcv_lambda": None,      # path-CV smoothing lambda; None => auto = 1/(mean inter-image dist)^2
     "n_bins_s": 50,          # bins along the path progress coordinate s in [0,1]

@@ -226,3 +226,40 @@ def test_mlmm_engine_defaults_are_constraint_free():
     assert LIB["constraints"] == "None"
     assert LIB["rigid_water"] is True
     assert LIB["timestep_fs"] <= 0.5
+
+
+def test_ml_region_union_is_sorted_deduplicated_and_spans_endpoints(monkeypatch, tmp_path):
+    """A coordinate-based ml_region resolved from the reactant alone leaves out anything that only comes
+    into contact later; the union keeps the set fixed AND complete. Sorting matters because the ONIOM model
+    system is a parmed slice in topology order."""
+    import fescout.config as C
+    r, p = tmp_path / "r.rst7", tmp_path / "p.rst7"
+    r.write_text(""); p.write_text("")
+    seen = {}
+
+    def fake_resolve(spec, topo, coords=None):
+        seen[coords] = True
+        return [7, 3, 1] if coords == str(r) else [9, 3]      # deliberately unsorted, overlapping
+    monkeypatch.setattr("fescout.cvsetup.resolve_ml_atoms", fake_resolve)
+
+    cfg = {"ml_region": {"within": 4.0, "of": {"resname": ["LIG"]}}, "topology": "t.parm7",
+           "reactant": str(r), "product": str(p)}
+    with pytest.warns(UserWarning, match="different atom counts per endpoint"):
+        out = C._resolve_ml_region_union(cfg)
+    assert out == [1, 3, 7, 9]
+    assert seen == {str(r): True, str(p): True}
+
+
+def test_ml_region_non_coordinate_selector_uses_reactant_only(monkeypatch, tmp_path):
+    """resname/amber_mask/list selectors do not depend on geometry — resolving them twice is wasted work."""
+    import fescout.config as C
+    calls = []
+
+    def fake_resolve(spec, topo, coords=None):
+        calls.append(coords)
+        return [5, 2]
+    monkeypatch.setattr("fescout.cvsetup.resolve_ml_atoms", fake_resolve)
+    cfg = {"ml_region": {"resname": ["SAM"]}, "topology": "t.parm7",
+           "reactant": "r.rst7", "product": "p.rst7"}
+    assert C._resolve_ml_region_union(cfg) == [2, 5]
+    assert calls == ["r.rst7"]
