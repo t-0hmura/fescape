@@ -86,14 +86,39 @@ class OpenMMEngine(MDEngine):
             else:
                 inpcrd = app.PDBFile(self.coords_path)
 
-        constraints = {"HBonds": app.HBonds, "AllBonds": app.AllBonds,
-                       None: None, "None": None}[self.cfg["constraints"]]
+        try:
+            constraints = {"HBonds": app.HBonds, "AllBonds": app.AllBonds,
+                           None: None, "None": None}[self.cfg["constraints"]]
+        except KeyError:
+            raise ValueError(f"unknown engine.constraints {self.cfg['constraints']!r}; "
+                             "use 'None' (required for ML/MM), 'HBonds', or 'AllBonds'") from None
         # ML/MM MD is always a periodic solvent box with PME — no cluster/droplet modes, no freezing.
+        rigid_water = bool(self.cfg["rigid_water"])
+        # SETTLE is right for BULK water (OPC/TIP3P/TIP4P are parameterized AS rigid models; letting their
+        # geometry fluctuate under the prmtop's incidental bond/angle terms makes an unvalidated water model
+        # and moves the 4-point virtual site, changing the multipoles). But a water INSIDE the ML region is
+        # part of the reaction and must be free. flexibleConstraints=True keeps the bond/angle terms that
+        # createSystem would otherwise delete for a constrained bond, so removing those constraints leaves a
+        # properly parameterized flexible water rather than an unbound one.
+        ml_water = self._ml_region_water_atoms(prm.topology)
+        free_ml_water = bool(ml_water) and rigid_water
         mm_system = prm.createSystem(
             nonbondedMethod=app.PME,
             nonbondedCutoff=self.cfg["nonbonded_cutoff_nm"] * unit.nanometer,
-            constraints=constraints, rigidWater=True,
+            constraints=constraints, rigidWater=rigid_water,
+            flexibleConstraints=free_ml_water,
         )
+        if free_ml_water:
+            drop = [i for i in range(mm_system.getNumConstraints())
+                    if {mm_system.getConstraintParameters(i)[0],
+                        mm_system.getConstraintParameters(i)[1]} & ml_water]
+            for i in reversed(drop):            # reverse order: removal renumbers every later constraint
+                mm_system.removeConstraint(i)
+            warnings.warn(
+                f"{len(ml_water)} atom(s) of {len(ml_water) // 3 or 1} water molecule(s) are inside the ML "
+                f"region; freed {len(drop)} SETTLE constraint(s) so the MLIP governs them. Bulk water stays "
+                "rigid.", stacklevel=2)
+        self._assert_ml_region_unconstrained(mm_system)
         # Reference geometry for the ML-ML exclusion criterion (which pairs the MLIP actually supplies).
         ref_ang = (np.asarray(positions_ang, float) if positions_ang is not None
                    else np.asarray(inpcrd.positions.value_in_unit(unit.angstrom)) if inpcrd is not None
@@ -136,6 +161,56 @@ class OpenMMEngine(MDEngine):
         self.context, self.integrator, self.platform_name = select_platform(
             system, make_integrator, candidates=candidates, precision=prec, positions=pos, box=box)
         self._built = True
+
+    def _ml_region_water_atoms(self, topology) -> set:
+        """Atom indices of every water residue that has at least one atom in the ML region.
+
+        Whole residues: freeing only part of a water would leave a half-rigid molecule."""
+        if resolve_mlip(self.cfg.get("mlip", "mace")) == "mm":
+            return set()
+        from ..resdata import WATER
+        ml = set(self.ml_atoms)
+        out = set()
+        for res in topology.residues():
+            if res.name.strip().upper() not in WATER:
+                continue
+            idx = [a.index for a in res.atoms()]
+            if ml.intersection(idx):
+                out.update(idx)
+        return out
+
+    def _assert_ml_region_unconstrained(self, mm_system) -> None:
+        """Fail the build if any holonomic constraint has BOTH particles inside the ML region.
+
+        A constraint is enforced by projecting the geometry back onto it after every step, so it is immune
+        to the MLIP and to a restraint of any force constant: the bond simply cannot change length. A
+        reacting X-H constrained this way silently turns the whole run into a measurement of the constraint
+        rather than of the potential — with no error, no NaN, and a plausible-looking barrier. The default
+        `method: oniom` uses the full MM system unchanged, so nothing downstream removes these.
+        """
+        if resolve_mlip(self.cfg.get("mlip", "mace")) == "mm":
+            return                      # pure MM: no ML region semantics, constraints are legitimate
+        ml = set(self.ml_atoms)
+        # EITHER endpoint, not both: a constraint straddling the boundary is equally unbreakable, and a
+        # selection that splits a group (exclude_backbone, an explicit atom list) can produce one.
+        bad = []
+        total = 0
+        for i in range(mm_system.getNumConstraints()):
+            p1, p2, d = mm_system.getConstraintParameters(i)
+            if p1 in ml or p2 in ml:
+                total += 1
+                if len(bad) < 5:
+                    bad.append((p1, p2, d))
+        if not bad:
+            return
+        shown = ", ".join(f"{p1}-{p2}" for p1, p2, _ in bad)
+        raise ValueError(
+            f"{total} holonomic constraint(s) lie inside the {len(ml)}-atom ML region (e.g. {shown}). "
+            f"engine.constraints={self.cfg['constraints']!r}, engine.rigid_water={self.cfg['rigid_water']!r}. "
+            "A constraint is a per-step geometric projection, not an energy term, so the MLIP cannot break "
+            "or stretch these bonds and the run would measure the constraint instead of the potential. "
+            "Set engine.constraints: None (and lower engine.timestep_fs to ~0.5 fs)."
+        )
 
     def _make_mixed_system(self, topology, mm_system, positions_ang=None):
         mlip = resolve_mlip(self.cfg.get("mlip", "mace"))

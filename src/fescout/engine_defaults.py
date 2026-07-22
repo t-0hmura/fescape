@@ -52,14 +52,26 @@ ENGINE_KW: Dict[str, Any] = {
                              # than the conda CUDA toolkit (CUDA_ERROR_UNSUPPORTED_PTX_VERSION); set
                              # "OpenCL" explicitly (with precision fp64) on such GPUs (e.g. an RTX 3090
                              # whose CUDA driver predates the conda CUDA toolkit).
-    "timestep_fs": 1.0,      # ML/MM MD default = 1 fs. carve_mm_system removes the ML region's internal
-                             # MM bonds, so HBonds constraints no longer hold its hydrogens; at 2 fs those
-                             # unconstrained ML H-stretches can blow up (Particle coordinate is NaN). 1 fs
-                             # is what every validated config uses; raise it only if the ML region has no H.
+    "timestep_fs": 0.5,      # ML/MM MD default = 0.5 fs, because NOTHING is constrained (see `constraints`
+                             # and `rigid_water` below): the fastest motion in the box is a free X-H stretch
+                             # (~3000-3700 cm^-1, ~9-11 fs period). Raise to 1 fs only after an energy-drift
+                             # test on the actual system; 2 fs NaNs an unconstrained box.
     "temperature_K": 300.0,
     "friction_per_ps": 1.0,  # LangevinMiddle friction
     "nonbonded_cutoff_nm": 1.0,  # PME real-space cutoff. ML/MM MD is ALWAYS a periodic PME box (no cluster/droplet).
-    "constraints": "HBonds",  # OpenMM constraint preset
+    "constraints": "None",   # OpenMM constraint preset. "None" is the ONLY correct value for an ML/MM run:
+                             # a holonomic constraint is a per-step geometric PROJECTION, not an energy term,
+                             # so a constrained X-H inside the ML region can never break no matter what the
+                             # MLIP (or a restraint of any force constant) says. The default `method: oniom`
+                             # uses the full MM system unchanged, so such constraints survive into production.
+                             # createSystem also DROPS the matching HarmonicBondForce term for every bond it
+                             # constrains, while E_MM^model is built unconstrained -> the ONIOM subtraction
+                             # stops matching. Mirrors mlmm_toolkit (MLMMCalculator / hessian_ff).
+    "rigid_water": True,     # SETTLE on BULK solvent only. OPC/TIP3P/TIP4P are parameterized AS rigid
+                             # models, so flexing them under the prmtop's incidental bond/angle terms gives
+                             # an unvalidated water model and moves the 4-point virtual site. Any water that
+                             # is INSIDE ml_region is freed automatically at build time (the MLIP must own
+                             # it) — this flag governs the MM-region water only.
     "minimize_steps": 200,
 }
 

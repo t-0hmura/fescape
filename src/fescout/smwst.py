@@ -58,6 +58,26 @@ class SMwSTRunner:
         self.log = logger
         self.image_states: List[object] = []
         self.history: List[IterDiag] = []
+    def _assert_optimizable(self) -> None:
+        """Refuse to *optimize* a string that cannot move. Checked in run(), NOT in __init__: the umbrella
+        stage legitimately constructs this runner for `initialize()` alone (chained restrained
+        equilibration to seed the windows of a user-fixed path) and never iterates, so a 1-CV umbrella
+        must keep working."""
+        if len(self.cvset) < 2 and self.cfg["update_perp_only"]:
+            raise ValueError(
+                "a string/SMwST path optimization needs at least 2 collective variables, but "
+                f"{len(self.cvset)} was declared. In a 1-D CV space the local tangent is a unit vector, so "
+                "String.perpendicular_drift() = drift - (drift.t)t is IDENTICALLY ZERO: every iteration "
+                "would apply a zero update and still satisfy smwst.converge_rms_cv, reporting a converged "
+                "string that never moved and a PMF that is just the initial linear interpolation. "
+                "Add a second CV (for a 2-step reaction, one per step), or use `fescout umbrella`, which "
+                "is the correct tool for a PMF along a single fixed coordinate."
+            )
+        if int(self.cfg["n_iterations"]) < 1:
+            raise ValueError(
+                f"smwst.n_iterations must be >= 1 to optimize a string (got {self.cfg['n_iterations']}); "
+                "0 would sample the initial interpolation and report it as an optimized path."
+            )
 
     # --- initialization: chained restrained equilibration along the linear string ----------------
     def initialize(self, init_positions: np.ndarray) -> None:
@@ -127,6 +147,7 @@ class SMwSTRunner:
 
     # --- full run --------------------------------------------------------------------------------
     def run(self, init_positions: Optional[np.ndarray] = None) -> SMwSTResult:
+        self._assert_optimizable()
         if init_positions is not None or not self.image_states:
             if init_positions is None:
                 raise ValueError("initialize() needs init_positions on first run")
@@ -151,4 +172,7 @@ class SMwSTRunner:
             np.save(self.outdir / "string_final.npy", self.string.images)
             with open(self.outdir / "smwst_history.json", "w") as fh:
                 json.dump([d.__dict__ for d in self.history], fh, indent=2)
-        return SMwSTResult(self.string, converged, last + 1, self.history)
+        del last
+        # report the iterations actually PERFORMED (len(history)), never a loop counter: a loop that never
+        # entered would otherwise report "1 iteration" for zero work.
+        return SMwSTResult(self.string, converged, len(self.history), self.history)

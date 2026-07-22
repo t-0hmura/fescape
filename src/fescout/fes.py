@@ -7,8 +7,10 @@ Units: distance CVs in Angstrom, energies in kcal/mol. kT = kB * T with kB in kc
 """
 from __future__ import annotations
 
+import os
 import warnings
-from typing import List, Optional, Tuple
+from pathlib import Path
+from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -18,6 +20,17 @@ from .engines.base import MDEngine
 from .string import String
 
 KB_KCAL = 0.0019872041  # Boltzmann constant, kcal/mol/K
+
+
+def atomic_save_npz(path: Path, **arrays) -> None:
+    """Write an .npz via a temporary file + rename, so a window file is either absent or complete.
+
+    Array-job windows are killed by walltime often enough that a half-written window would otherwise be
+    collected as if it were finished."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp.npz")   # keep the .npz suffix: np.savez appends one otherwise
+    np.savez(tmp, **arrays)
+    os.replace(tmp, path)
 
 
 # --- path collective variables -----------------------------------------------------------------
@@ -35,19 +48,43 @@ def path_cv(z: np.ndarray, images: np.ndarray, lam: float, cvset: CVSet
     # periodic-aware squared distance to each image
     diffs = cvset.diff(z[..., None, :], images)         # (..., M, nCV)
     d2 = np.sum(diffs ** 2, axis=-1)                     # (..., M)
-    d2 = d2 - d2.min(axis=-1, keepdims=True)             # stabilize exp
-    w = np.exp(-lam * d2)                                # (..., M)
-    ks = np.arange(M)
-    s = np.sum(ks * w, axis=-1) / np.sum(w, axis=-1) / (M - 1)
-    zeta = -(1.0 / lam) * np.log(np.sum(w, axis=-1))
+    d2_min = d2.min(axis=-1, keepdims=True)
+    w = np.exp(-lam * (d2 - d2_min))                     # (..., M), stabilized
+    # Image LABELS are normalized cumulative ARC LENGTH along the path, not the image index. With equally
+    # spaced images the two coincide (t_k = k/(M-1)), so this reproduces the plain Branduardi form exactly.
+    # They differ once image spacing is deliberately non-uniform — e.g. extra windows packed around a
+    # barrier — and there the index labels would silently redefine the progress coordinate (and hence the
+    # PMF) for a path whose geometry never changed.
+    seg = np.sqrt(np.sum(cvset.diff(images[1:], images[:-1]) ** 2, axis=-1))   # (M-1,)
+    cum = np.concatenate([[0.0], np.cumsum(seg)])
+    t = cum / cum[-1] if cum[-1] > 0 else np.linspace(0.0, 1.0, M)
+    s = np.sum(t * w, axis=-1) / np.sum(w, axis=-1)
+    # zeta = -(1/lam) log sum_k exp(-lam d2_k). Factoring out exp(-lam d2_min) for stability leaves the
+    # d2_min offset, which must be added back or zeta loses that (configuration-dependent) term.
+    zeta = d2_min[..., 0] - (1.0 / lam) * np.log(np.sum(w, axis=-1))
     return s, zeta
 
 
 # --- umbrella sampling along the string --------------------------------------------------------
+def window_steps_for(cfg: dict, i: int) -> int:
+    """Production steps for window ``i``. ``fes.window_steps`` is the global default; the optional
+    ``fes.window_steps_by_index`` map ({index: steps}) overrides individual windows, which is what lets a
+    barrier region be sampled longer than a flat basin without re-running the whole path."""
+    per = (cfg.get("window_steps_by_index") or {})
+    return int(per.get(i, per.get(str(i), cfg["window_steps"])))
+
+
 def run_umbrella(engine: MDEngine, cvset: CVSet, string: String, k, fes_kw: dict | None = None,
-                 init_states: Optional[List[object]] = None, logger=print, recorder=None
-                 ) -> List[np.ndarray]:
-    """Sample each image as an umbrella window. Returns a list (length M) of CV-sample arrays.
+                 init_states: Optional[List[object]] = None, logger=print, recorder=None,
+                 windows: Optional[Sequence[int]] = None, window_dir: Optional[str] = None
+                 ) -> List[Optional[np.ndarray]]:
+    """Sample umbrella windows. Returns a length-M list; entries not sampled in this call are ``None``.
+
+    ``windows`` restricts this process to a subset of window indices — the windows are statistically
+    independent given their seed states, so one process per window (a scheduler array job) is equivalent to
+    the serial loop and is the only way to buy real sampling under a wall-clock cap. ``window_dir`` writes
+    each finished window to its own ``window_<i>.npz`` so a later ``collect`` step can run one MBAR solve
+    over the union.
 
     If ``recorder`` is given and ``fes_kw['record_stride'] > 0``, every ``record_stride`` steps the
     recorder also stores the energy + CV + coordinates (for TS extraction and committor shooting points);
@@ -55,26 +92,60 @@ def run_umbrella(engine: MDEngine, cvset: CVSet, string: String, k, fes_kw: dict
     cfg = merged(FES_KW, fes_kw)
     rec_stride = int(cfg.get("record_stride", 0) or 0)
     recording = recorder is not None and rec_stride > 0
-    samples: List[np.ndarray] = []
-    for i, center in enumerate(string.images):
+    M = len(string.images)
+    todo = list(range(M)) if windows is None else [int(w) for w in windows]
+    bad = [w for w in todo if not 0 <= w < M]
+    if bad:
+        raise ValueError(f"window index {bad} out of range for a {M}-window path")
+    if window_dir:
+        Path(window_dir).mkdir(parents=True, exist_ok=True)
+    samples: List[Optional[np.ndarray]] = [None] * M
+    for i in todo:
+        center = string.images[i]
         if init_states:
             engine.load_state(init_states[i])
         engine.set_restraints(center, k)
         engine.thermalize(20240601 + i)
         if cfg["window_equil_steps"] > 0:
             engine.run(cfg["window_equil_steps"])
-        stride = rec_stride if recording else max(1, cfg["window_steps"] // 2000)  # ~2000 samples/window cap
+        n_steps = window_steps_for(cfg, i)
+        stride = rec_stride if recording else max(1, n_steps // 2000)   # ~2000 samples/window cap
         zs = []
         steps_done = 0
-        while steps_done < cfg["window_steps"]:
-            engine.run(stride)
-            steps_done += stride
+        while steps_done < n_steps:
+            chunk = min(stride, n_steps - steps_done)   # never overrun the requested window length
+            engine.run(chunk)
+            steps_done += chunk
             zs.append(engine.cv())
             if recording:
                 recorder.record(engine, window=i)
-        samples.append(np.asarray(zs))
-        logger(f"[umbrella {i:3d}] center={np.round(center,3)} nsamp={len(zs)}")
+        samples[i] = np.asarray(zs)
+        if window_dir:
+            atomic_save_npz(Path(window_dir) / f"window_{i:04d}.npz",
+                            samples=samples[i], center=np.asarray(center, float),
+                            n_steps=np.asarray(n_steps))
+        logger(f"[umbrella {i:3d}] center={np.round(center,3)} nsamp={len(zs)} steps={n_steps}")
     return samples
+
+
+def collect_window_samples(window_dir: str, n_windows: int) -> List[np.ndarray]:
+    """Load every per-window sample file written by ``run_umbrella(window_dir=...)``.
+
+    Missing windows are a hard error: MBAR over a path with a hole silently reports the largest sampled
+    shoulder as the barrier instead of the real one."""
+    out, missing = [], []
+    for i in range(n_windows):
+        p = Path(window_dir) / f"window_{i:04d}.npz"
+        if not p.exists():
+            missing.append(i)
+            continue
+        out.append(np.asarray(np.load(p)["samples"], float))
+    if missing:
+        raise FileNotFoundError(
+            f"{len(missing)} of {n_windows} umbrella windows have no samples in {window_dir} "
+            f"(missing indices {missing[:12]}{'...' if len(missing) > 12 else ''}). Re-run those windows "
+            "before collecting; a gap in the path makes the reported barrier meaningless.")
+    return out
 
 
 # --- PMF via MBAR ------------------------------------------------------------------------------

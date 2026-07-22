@@ -43,10 +43,16 @@ def shoot_committor(engine, cvset, positions_ang, basin_R, basin_P, n_shots: int
     cv_names = cvset.names
     engine.clear_restraints()
     n_R = n_P = n_U = 0
+    n_start_in_basin = 0
     outcomes: List[str] = []
     for shot in range(n_shots):
         engine.set_positions(positions_ang)
         engine.thermalize(base_seed + 7919 * shot)   # fresh random velocities each shot
+        # Classify at t=0 as well. Without this the first check happens only after check_every steps, so a
+        # shooting point that already sits in a basin is scored as if it had committed from the barrier.
+        z0 = engine.cv()
+        if in_basin(z0, basin_P, cv_names) or in_basin(z0, basin_R, cv_names):
+            n_start_in_basin += 1
         outcome = "U"
         steps = 0
         while steps < max_steps:
@@ -66,9 +72,22 @@ def shoot_committor(engine, cvset, positions_ang, basin_R, basin_P, n_shots: int
         n_P += outcome == "P"; n_R += outcome == "R"; n_U += outcome == "U"
     committed = n_R + n_P
     pB = n_P / committed if committed else float("nan")
-    logger(f"[committor] pB={pB:.3f}  (P={n_P}, R={n_R}, uncommitted={n_U}/{n_shots})")
-    return {"pB": pB, "n_P": n_P, "n_R": n_R, "n_uncommitted": n_U, "n_shots": n_shots,
-            "outcomes": outcomes}
+    # pB is conditional on committing within max_steps. With few committed shots it can read 0.000 or
+    # 1.000 — or a perfect 0.500 — on almost no evidence, so the committed fraction and a binomial
+    # standard error travel WITH the number and the caller can gate on them.
+    frac = committed / n_shots if n_shots else 0.0
+    se = float(np.sqrt(pB * (1.0 - pB) / committed)) if committed else float("nan")
+    logger(f"[committor] pB={pB:.3f} +-{se:.3f} (P={n_P}, R={n_R}, uncommitted={n_U}/{n_shots}, "
+           f"committed {100 * frac:.0f}%)")
+    if committed < max(5, n_shots // 4):
+        logger(f"[committor] WARNING: only {committed}/{n_shots} shots committed within max_steps "
+               f"({max_steps}); pB is a finite-time conditional probability, not the committor. "
+               "Raise committor.max_steps or widen the basins.")
+    if n_start_in_basin:
+        logger(f"[committor] WARNING: {n_start_in_basin}/{n_shots} shooting points were ALREADY inside a "
+               "basin at t=0 — the extracted structure is not on the barrier.")
+    return {"pB": pB, "pB_stderr": se, "n_P": n_P, "n_R": n_R, "n_uncommitted": n_U, "n_shots": n_shots,
+            "committed_fraction": frac, "n_start_in_basin": n_start_in_basin, "outcomes": outcomes}
 
 
 def committor_distribution(engine, cvset, points, basin_R, basin_P, n_shots: int, max_steps: int,

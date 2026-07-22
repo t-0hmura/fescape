@@ -59,3 +59,28 @@ def test_input_box_none_when_absent():
     class NoBox:
         boxVectors = None
     assert input_box(NoBox()) is None
+
+
+def test_ml_region_water_atoms_selects_whole_residues():
+    """Freeing only part of a water would leave a half-rigid molecule, so membership is per-residue:
+    one ML atom anywhere in a water pulls in all of its atoms."""
+    from fescout.engines.openmm_nnpmm import OpenMMEngine
+    from fescout.cv import CollectiveVariable, CVSet
+
+    class _A:
+        def __init__(self, i): self.index = i
+    class _R:
+        def __init__(self, name, idx): self.name = name; self._idx = idx
+        def atoms(self): return [_A(i) for i in self._idx]
+    class _T:
+        def __init__(self, res): self._res = res
+        def residues(self): return self._res
+
+    topo = _T([_R("GPP", [0, 1, 2]), _R("HOH", [3, 4, 5, 6]), _R("HOH", [7, 8, 9, 10])])
+    cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
+    # ml_region names atom 4 (one H of the first water) -> the whole water is freed, the second is not
+    eng = OpenMMEngine(cvset, "unused.parm7", [0, 1, 2, 4], engine_kw={"mlip": "uma"})
+    assert eng._ml_region_water_atoms(topo) == {3, 4, 5, 6}
+    # a pure-MM run has no ML-region semantics: constraints there are legitimate
+    eng_mm = OpenMMEngine(cvset, "unused.parm7", [0, 1, 2, 4], engine_kw={"mlip": "mm"})
+    assert eng_mm._ml_region_water_atoms(topo) == set()

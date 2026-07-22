@@ -21,16 +21,39 @@ def _cvset():
 
 def test_initialize_wraps_divergence_with_clear_error(monkeypatch):
     """A diverging equilibration (NaN) is re-raised as a clear, actionable error naming the image."""
-    cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
-    engine = MockEngine(cvset, z0=np.array([-1.0]))
-    string = String(np.linspace(-1.0, 1.0, 4).reshape(-1, 1))
+    cvset = _cvset()
+    engine = MockEngine(cvset, z0=np.array([-1.0, 0.0]))
+    string = String.linear(np.array([-1.0, 0.0]), np.array([1.0, 0.0]), 4)
     runner = SMwSTRunner(engine, cvset, string, k=10.0, swarm_kw={"equil_steps": 5})
 
     def boom(steps):
         raise RuntimeError("Particle coordinate is NaN")
     monkeypatch.setattr(engine, "run", boom)
     with pytest.raises(RuntimeError, match="diverged during the chained"):
-        runner.initialize(np.array([-1.0]))
+        runner.initialize(np.array([-1.0, 0.0]))
+
+
+def test_single_cv_string_optimization_is_rejected():
+    """A 1-CV string is a no-op, not an optimization: the perpendicular drift is identically zero, so the
+    run would report convergence without ever moving. run() must refuse before any sampling happens."""
+    cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
+    engine = MockEngine(cvset, z0=np.array([-1.0]))
+    string = String(np.linspace(-1.0, 1.0, 4).reshape(-1, 1))
+    runner = SMwSTRunner(engine, cvset, string, k=10.0, swarm_kw={"equil_steps": 5},
+                         logger=lambda *_: None)
+    with pytest.raises(ValueError, match="at least 2 collective variables"):
+        runner.run(init_positions=np.array([-1.0]))
+
+
+def test_perpendicular_drift_is_zero_in_one_dimension():
+    """The mechanism behind the guard above, asserted directly: in a 1-D CV space every drift is tangential."""
+    string = String(np.linspace(-1.0, 1.0, 5).reshape(-1, 1))
+    drifts = np.array([[0.31], [-0.42], [0.77], [-0.05], [0.19]])
+    np.testing.assert_allclose(string.perpendicular_drift(drifts), 0.0, atol=1e-12)
+    # ... whereas with 2 CVs a drift off the path direction survives the projection.
+    s2 = String(np.column_stack([np.linspace(-1.0, 1.0, 5), np.zeros(5)]))
+    perp2 = s2.perpendicular_drift(np.tile(np.array([0.0, 0.5]), (5, 1)))
+    assert np.abs(perp2).max() > 0.4
 
 
 def test_string_bends_onto_curved_channel():
@@ -77,3 +100,28 @@ def test_endpoints_fixed_and_arc_finite():
     res = runner.run(init_positions=np.array([-1.0, 0.0]))
     assert np.isfinite(res.string.arc_length())
     assert res.string.arc_length() > 0
+
+
+def test_one_cv_runner_still_initializes_for_umbrella():
+    """`fescout umbrella` builds an SMwSTRunner purely to seed its windows by chained restrained
+    equilibration and never iterates, so a single-CV umbrella must keep working. Only run() is refused."""
+    cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
+    engine = MockEngine(cvset, z0=np.array([-1.0]))
+    string = String(np.linspace(-1.0, 1.0, 4).reshape(-1, 1))
+    runner = SMwSTRunner(engine, cvset, string, k=10.0, swarm_kw={"equil_steps": 5},
+                         logger=lambda *_: None)
+    runner.initialize(np.array([-1.0]))                 # must NOT raise
+    assert len(runner.image_states) == 4
+    with pytest.raises(ValueError, match="at least 2 collective variables"):
+        runner.run()
+
+
+def test_zero_iterations_is_refused():
+    """n_iterations=0 would sample the initial interpolation and report it as an optimized path."""
+    cvset = _cvset()
+    engine = MockEngine(cvset, z0=np.array([-1.0, 0.0]))
+    string = String.linear(np.array([-1.0, 0.0]), np.array([1.0, 0.0]), 4)
+    runner = SMwSTRunner(engine, cvset, string, k=10.0, smwst_kw={"n_iterations": 0},
+                         logger=lambda *_: None)
+    with pytest.raises(ValueError, match="n_iterations must be >= 1"):
+        runner.run(init_positions=np.array([-1.0, 0.0]))

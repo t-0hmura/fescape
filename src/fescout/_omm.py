@@ -33,9 +33,13 @@ def make_system(prmtop: str, md_cfg: dict):
     if ckey not in cmap:
         raise ValueError(f"unknown md.constraints {ckey!r}; use 'HBonds', 'AllBonds', or 'None'")
     constraints = cmap[ckey]
+    # MM prep is PURE MM — no bond is made or broken here and the reactive region is frozen outright, so
+    # SHAKE + SETTLE are legitimate and buy a 2 fs timestep. The ML/MM production engine is the opposite
+    # case and defaults to no constraints at all (see engine_defaults.ENGINE_KW).
     system = prm.createSystem(nonbondedMethod=app.PME,
                               nonbondedCutoff=md_cfg["nonbonded_cutoff_nm"] * unit.nanometer,
-                              constraints=constraints, rigidWater=True)
+                              constraints=constraints,
+                              rigidWater=bool(md_cfg.get("rigid_water", True)))
     return prm, system
 
 
