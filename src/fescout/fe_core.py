@@ -63,6 +63,13 @@ def finalize_fes(cfg: dict, out, cvset, string, samples, rec_summary, logger=pri
     result["recording"] = rec_summary
     wf = float(cfg["fes"]["window_force"])
 
+    estimator = str(cfg["fes"].get("estimator", "mbar")).lower()
+    if estimator != "mbar":
+        # Only MBAR is wired into production. `meanforce` exists (fes.fes_meanforce) but is not called here
+        # and has a known sign/torsion-derivative issue; fail loudly rather than silently running MBAR.
+        raise NotImplementedError(
+            f"fes.estimator={estimator!r} is not implemented in production; only 'mbar' is. "
+            "Remove the override (or set estimator: mbar).")
     fes_result = fesmod.fes_mbar(samples, string.images, wf, cvset, fes_kw=cfg["fes"])
     # MBAR failure guards (do NOT save results/the stage sentinel, else the failure is logged as a
     # bogus barrier and the next run skips the stage as "complete"). NaN in EDGE bins is normal (empty

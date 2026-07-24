@@ -55,14 +55,19 @@ def input_box(inp):
 
 
 def solute_heavy_indices(topology) -> List[int]:
-    """Non-solvent, non-ion, non-hydrogen atom indices (for equilibration restraints)."""
-    solvent = {"WAT", "HOH", "Na+", "Cl-", "K+", "NA", "CL", "SOL"}
+    """Non-solvent, non-ion, non-hydrogen atom indices (for equilibration restraints).
+
+    Uses the canonical WATER/ION tables (case-insensitive) rather than a short hand-rolled set, so an
+    OPC/SPC/TIP-named water or a listed ion is NOT tethered as if it were solute — a stale short list left
+    bulk solvent restrained and suppressed its relaxation. Virtual sites (element None) are excluded too."""
+    from .resdata import WATER, ION
+    solvent = {n.upper() for n in WATER} | {n.upper() for n in ION}
     out = []
     for atom in topology.atoms():
-        resn = atom.residue.name.strip()
+        resn = atom.residue.name.strip().upper()
         if resn in solvent:
             continue
-        if atom.element is not None and atom.element.symbol == "H":
+        if atom.element is None or atom.element.symbol == "H":     # skip hydrogens AND virtual sites
             continue
         out.append(atom.index)
     return out

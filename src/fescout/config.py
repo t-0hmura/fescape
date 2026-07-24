@@ -45,6 +45,12 @@ def _validate_cvs(cvs: Any) -> None:
         kind = sp.get("kind")
         if kind not in _CV_ARITY:
             raise ValueError(f"cv[{i}]: unknown kind {kind!r}; expected one of {sorted(_CV_ARITY)}")
+        if kind == "coordination":
+            # `coordination` has a value() (a usable readout) but no OpenMM restraint force, so SMwST /
+            # umbrella cannot drive it. Reject at load rather than after the (expensive) MM prep, when the
+            # engine build would otherwise be the first to notice.
+            raise ValueError(f"cv[{i}] ({kind}): 'coordination' cannot be restrained, so it is not a valid "
+                             "SMwST/umbrella CV; use distance, distance_difference, or torsion.")
         groups = sp.get("atoms")
         if not isinstance(groups, list) or not groups:
             raise ValueError(f"cv[{i}] ({kind}): 'atoms' must be a non-empty list of atom groups")
@@ -117,7 +123,7 @@ def _resolve_engine_charge(cfg: Dict[str, Any]) -> None:
     the residue-formal value (topology loadable). Skipped for a pure-mm run / empty region."""
     from .backends import resolve_mlip
     ch = cfg["engine"].get("charge", 0)
-    if resolve_mlip(cfg["engine"].get("mlip", "mace")) == "mm" or not cfg.get("ml_region"):
+    if resolve_mlip(cfg["engine"].get("mlip", "uma")) == "mm" or not cfg.get("ml_region"):
         if ch == "auto":
             cfg["engine"]["charge"] = 0
         return
@@ -137,6 +143,10 @@ def _resolve_engine_charge(cfg: Dict[str, Any]) -> None:
         cfg["engine"]["charge"] = formal
     elif isinstance(ch, str):
         raise ValueError(f"engine.charge {ch!r} is not an integer or 'auto'.")
+    elif isinstance(ch, bool) or int(ch) != ch:
+        # a non-integer charge would be silently truncated toward zero by int() before the MLIP sees it
+        # (charge: -1.9 -> -1), changing the electronic state without any error.
+        raise ValueError(f"engine.charge must be an integer or 'auto', got {ch!r}.")
     elif formal is not None and int(ch) != formal:
         warnings.warn(
             f"engine.charge={ch} but the ML region's residue formal charge is {formal:+d}. Using your "
@@ -144,13 +154,17 @@ def _resolve_engine_charge(cfg: Dict[str, Any]) -> None:
             f"correct integer charge (partial-charge sums split a residue's charge across the cut) — set "
             f"engine.charge: auto to use it, or ligand_charge:{{RESNAME: q}} for a non-standard residue.",
             stacklevel=2)
+    sp = cfg["engine"].get("spin", 1)
+    if isinstance(sp, bool) or not isinstance(sp, int) or sp < 1:
+        # int() truncation (spin: 1.9 -> 1) would silently change the multiplicity; require a positive int
+        raise ValueError(f"engine.spin must be a positive integer multiplicity, got {sp!r}.")
 
 
 def load_config(path: str) -> Dict[str, Any]:
     with open(path) as fh:
         cfg = yaml.safe_load(fh) or {}
     from .backends import resolve_mlip
-    mlip = resolve_mlip((cfg.get("engine") or {}).get("mlip", "mace"))
+    mlip = resolve_mlip((cfg.get("engine") or {}).get("mlip", "uma"))
     required = ["topology", "reactant", "product", "cvs"]
     if mlip != "mm":
         required.append("ml_region")   # a pure-MM run defines no ML region

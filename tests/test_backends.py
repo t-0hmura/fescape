@@ -22,7 +22,7 @@ from fescout.backends import (
 # --- resolve_mlip ------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("raw,expect", [
-    (None, "mace"), ("mace", "mace"), ("UMA", "uma"), ("orb", "orb"),
+    (None, "uma"), ("mace", "mace"), ("UMA", "uma"), ("orb", "orb"),
     ("mm", "mm"), ("none", "mm"), ("mm-only", "mm"),
 ])
 def test_resolve_mlip(raw, expect):
@@ -160,7 +160,7 @@ def _write(tmp_path, body):
     return str(p)
 
 
-def test_config_mace_defaults(tmp_path):
+def test_config_backend_defaults(tmp_path):
     from fescout.config import load_config
     (tmp_path / "t.prmtop").write_text("")
     (tmp_path / "r.rst7").write_text("")
@@ -173,12 +173,12 @@ def test_config_mace_defaults(tmp_path):
         cvs:
           - {kind: distance, atoms: [[0, 1]], name: cv0}
     """))
-    assert cfg["engine"]["mlip"] == "mace"
+    assert cfg["engine"]["mlip"] == "uma"   # package default backend
     assert cfg["engine"]["precision"] == "auto"
     assert cfg["engine"]["md_precision"] == "auto"
     # ml_model is absent at the config level (the full engine defaults are applied when the engine is
     # built); an absent/None model resolves to the backend default.
-    assert resolve_model("mace", cfg["engine"].get("ml_model")) == "MACE-OMOL-0"
+    assert resolve_model("uma", cfg["engine"].get("ml_model")) == "uma-s-1p2"
 
 
 def test_config_mm_only_needs_no_ml_region(tmp_path):

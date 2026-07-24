@@ -45,7 +45,10 @@ def _locate_ts(workdir: Path, cfg: dict) -> List[Path]:
         if (base / "ts.rst7").exists():
             found.append(base / "ts.rst7")
         else:
-            found.extend(sorted(base.glob("ts_*.rst7")))
+            # numeric suffix order, NOT lexicographic: sorted() would place ts_10 before ts_2 and misalign
+            # the positional per-TS `committor.basins`.
+            found.extend(sorted(base.glob("ts_*.rst7"),
+                                key=lambda p: int(p.stem.split("_")[1])))
     return found
 
 
@@ -59,8 +62,12 @@ def run_committor_stage(cfg: dict, workdir: Path, logger=print) -> Path:
             "no TS structure found; run `fescout string` or `fescout umbrella` first "
             "(with record_stride > 0 so a TS structure is extracted)")
     com = cfg["committor"]
-    if com.get("basin_R") is None or com.get("basin_P") is None:
-        raise ValueError("committor needs basin_R and basin_P in the config")
+    # Accept EITHER a global basin_R/basin_P pair OR a per-TS `basins` list (for a multi-step reaction,
+    # TS1 commits to R<->I, TS2 to I<->P). Requiring the global pair even when `basins` is supplied made
+    # the advertised multi-step form unusable on its own.
+    _has_global = com.get("basin_R") is not None and com.get("basin_P") is not None
+    if not _has_global and not com.get("basins"):
+        raise ValueError("committor needs either global basin_R + basin_P, or a per-TS `basins` list")
 
     cvset = build_cvset(cfg["cvs"])
     ml_atoms = [int(a) for a in cfg["ml_region"]]

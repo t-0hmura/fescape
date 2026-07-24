@@ -48,11 +48,21 @@ def shoot_committor(engine, cvset, positions_ang, basin_R, basin_P, n_shots: int
     for shot in range(n_shots):
         engine.set_positions(positions_ang)
         engine.thermalize(base_seed + 7919 * shot)   # fresh random velocities each shot
-        # Classify at t=0 as well. Without this the first check happens only after check_every steps, so a
-        # shooting point that already sits in a basin is scored as if it had committed from the barrier.
+        # Classify at t=0. A shooting point already sitting in a basin has committor 0 or 1 by definition
+        # (first-hitting time zero); propagating it and recording where it ENDS up would mis-score it (a
+        # start-in-P shot that later wanders into R would be counted R). Assign its basin immediately and
+        # do not propagate.
         z0 = engine.cv()
-        if in_basin(z0, basin_P, cv_names) or in_basin(z0, basin_R, cv_names):
+        p0, r0 = in_basin(z0, basin_P, cv_names), in_basin(z0, basin_R, cv_names)
+        if p0 and r0:
+            raise ValueError(f"committor basin_R and basin_P both match the shooting point at CV "
+                             f"{np.asarray(z0)}; the basins overlap — make them disjoint.")
+        if p0 or r0:
             n_start_in_basin += 1
+            outcome = "P" if p0 else "R"
+            outcomes.append(outcome)
+            n_P += p0; n_R += r0
+            continue
         outcome = "U"
         steps = 0
         while steps < max_steps:
@@ -77,8 +87,17 @@ def shoot_committor(engine, cvset, positions_ang, basin_R, basin_P, n_shots: int
     # standard error travel WITH the number and the caller can gate on them.
     frac = committed / n_shots if n_shots else 0.0
     se = float(np.sqrt(pB * (1.0 - pB) / committed)) if committed else float("nan")
-    logger(f"[committor] pB={pB:.3f} +-{se:.3f} (P={n_P}, R={n_R}, uncommitted={n_U}/{n_shots}, "
-           f"committed {100 * frac:.0f}%)")
+    # Wilson 95% interval, not the Wald sqrt(p(1-p)/n): the Wald half-width is 0 at pB=0 or 1 (e.g. 40/40
+    # to P would report +-0.000), which reads as false certainty. Wilson stays finite at the boundaries.
+    ci_lo = ci_hi = float("nan")
+    if committed:
+        z = 1.959963985
+        d = 1.0 + z * z / committed
+        c = pB + z * z / (2 * committed)
+        h = z * np.sqrt(pB * (1 - pB) / committed + z * z / (4 * committed * committed))
+        ci_lo, ci_hi = float((c - h) / d), float((c + h) / d)
+    logger(f"[committor] pB={pB:.3f} (Wilson95 {ci_lo:.3f}-{ci_hi:.3f}; Wald +-{se:.3f}) "
+           f"(P={n_P}, R={n_R}, uncommitted={n_U}/{n_shots}, committed {100 * frac:.0f}%)")
     if committed < max(5, n_shots // 4):
         logger(f"[committor] WARNING: only {committed}/{n_shots} shots committed within max_steps "
                f"({max_steps}); pB is a finite-time conditional probability, not the committor. "
@@ -86,8 +105,9 @@ def shoot_committor(engine, cvset, positions_ang, basin_R, basin_P, n_shots: int
     if n_start_in_basin:
         logger(f"[committor] WARNING: {n_start_in_basin}/{n_shots} shooting points were ALREADY inside a "
                "basin at t=0 — the extracted structure is not on the barrier.")
-    return {"pB": pB, "pB_stderr": se, "n_P": n_P, "n_R": n_R, "n_uncommitted": n_U, "n_shots": n_shots,
-            "committed_fraction": frac, "n_start_in_basin": n_start_in_basin, "outcomes": outcomes}
+    return {"pB": pB, "pB_stderr": se, "pB_ci95": [ci_lo, ci_hi], "n_P": n_P, "n_R": n_R,
+            "n_uncommitted": n_U, "n_shots": n_shots, "committed_fraction": frac,
+            "n_start_in_basin": n_start_in_basin, "outcomes": outcomes}
 
 
 def committor_distribution(engine, cvset, points, basin_R, basin_P, n_shots: int, max_steps: int,

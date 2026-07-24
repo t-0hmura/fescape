@@ -18,7 +18,7 @@ def test_segment_split_is_contiguous_no_gap():
     # [0.5, 1.0]; a barrier at s=0.55 (which the old off-by-one dropped) must be captured.
     s = _grid()
     F = 8.0 * np.exp(-((s - 0.25) / 0.05) ** 2) + 6.0 * np.exp(-((s - 0.55) / 0.05) ** 2)
-    barriers = _segment_barriers(F, s, M=7, bounds=[4, 7])
+    barriers = _segment_barriers(F, s, np.linspace(0, 1, 7), bounds=[4, 7])
     assert len(barriers) == 2
     assert barriers[0]["s_peak"] == pytest.approx(0.25, abs=0.02)
     assert barriers[1]["s_peak"] == pytest.approx(0.55, abs=0.02)   # in the former gap, now captured
@@ -32,7 +32,7 @@ def test_reactant_side_basin_reference():
     region = np.ones_like(s, dtype=bool)
     basin = _reactant_side_basin(F, s, region, s_peak=0.5)
     assert basin == pytest.approx(5.0, abs=1e-6)
-    bar = _segment_barriers(F, s, M=2, bounds=[2])       # single segment over the whole path
+    bar = _segment_barriers(F, s, np.array([0.0, 1.0]), bounds=[2])   # single segment, whole path
     assert bar[0]["barrier_kcal"] == pytest.approx(5.0, abs=0.05)
 
 

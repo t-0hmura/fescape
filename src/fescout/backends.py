@@ -63,8 +63,8 @@ _ORB_DEPRECATED_ALIASES: Dict[str, str] = {
 # --- resolution (pure, thin-import-safe) -------------------------------------------------------
 
 def resolve_mlip(mlip: Optional[str]) -> str:
-    """Canonical backend name. ``None`` -> 'mace'; 'none'/'mm-only' -> 'mm'."""
-    m = str(mlip or "mace").lower()
+    """Canonical backend name. ``None`` -> 'uma' (the package default backend); 'none'/'mm-only' -> 'mm'."""
+    m = str(mlip or "uma").lower()
     if m in ("none", "mm-only", "mmonly"):
         m = "mm"
     if m not in VALID_MLIPS:
@@ -105,14 +105,14 @@ def resolve_md_precision(engine_cfg: Dict[str, Any]) -> str:
     if mp in ("double", "mixed", "single"):
         return mp
     if mp == "auto":
-        return "mixed" if resolve_mlip(engine_cfg.get("mlip", "mace")) == "mm" else "double"
+        return "mixed" if resolve_mlip(engine_cfg.get("mlip", "uma")) == "mm" else "double"
     raise ValueError(f"engine.md_precision must be 'auto' | 'double' | 'mixed' | 'single', got {mp!r}")
 
 
 def validate_engine(engine_cfg: Dict[str, Any]) -> None:
     """Fail early (at config load) on a bad mlip / precision / md_precision, before any GPU/MD work."""
-    resolve_mlip(engine_cfg.get("mlip", "mace"))
-    resolve_precision(engine_cfg.get("mlip", "mace"), engine_cfg.get("precision"))
+    resolve_mlip(engine_cfg.get("mlip", "uma"))
+    resolve_precision(engine_cfg.get("mlip", "uma"), engine_cfg.get("precision"))
     resolve_md_precision(engine_cfg)
     m = engine_cfg.get("method", "oniom")
     if m not in ("oniom", "qmmm"):

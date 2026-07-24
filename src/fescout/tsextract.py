@@ -51,15 +51,22 @@ def _reactant_side_basin(F: np.ndarray, s_grid: np.ndarray, region_mask: np.ndar
     return float(np.nanmin(Fleft))
 
 
-def _segment_barriers(F: np.ndarray, s_grid: np.ndarray, M: int, bounds: List[int]) -> List[dict]:
+def _segment_barriers(F: np.ndarray, s_grid: np.ndarray, s_labels: np.ndarray,
+                      bounds: List[int]) -> List[dict]:
     """One barrier per user CV-segment. ``bounds[i]`` = index one past segment i's last image; the
     shared intermediate is the previous segment's LAST image (index ``bounds[i-1] - 1``), so segment i
-    spans image indices ``[bounds[i-1]-1, bounds[i]-1]`` — contiguous, with no gap between segments."""
+    spans image indices ``[bounds[i-1]-1, bounds[i]-1]`` — contiguous, with no gap between segments.
+
+    ``s_labels`` are the images' NORMALIZED CUMULATIVE ARC-LENGTH positions — the SAME labels ``path_cv``
+    assigns — so the segment's s-bounds match the PMF coordinate. Using image-index fractions here would
+    misplace the boundary whenever window density differs between segments (a short segment with many
+    windows would steal part of the next segment)."""
+    multi_image = len(s_labels) > 1
     seg_starts = [0] + [b - 1 for b in bounds[:-1]]
     barriers: List[dict] = []
     for i0, i1 in zip(seg_starts, bounds):
-        s_lo = i0 / (M - 1) if M > 1 else 0.0
-        s_hi = (i1 - 1) / (M - 1) if M > 1 else 1.0
+        s_lo = float(s_labels[i0]) if multi_image else 0.0
+        s_hi = float(s_labels[i1 - 1]) if multi_image else 1.0
         in_seg = (s_grid >= s_lo - _EPS) & (s_grid <= s_hi + _EPS)
         Fseg = np.where(in_seg, F, np.nan)
         if np.all(np.isnan(Fseg)):
@@ -188,13 +195,13 @@ def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str
     s_frames = frame_s(rec_summary, fes_result, string, cvset)
     F = np.asarray(fes_result["F_s"], float)
     s_grid = np.asarray(fes_result["s"], float)
-    M = len(string.images)
 
     # `umbrella` always supplies segment_bounds (the user's declared CV-segments) — honor them, so a
     # single-segment "concerted" run yields ONE TS (its global barrier) and an N-segment run yields N.
     # `string` optimizes the path freely (bounds=None), so its barriers are the PMF's local maxima.
     if segment_bounds is not None:
-        barriers = _segment_barriers(F, s_grid, M, list(segment_bounds))
+        from .fes import arc_labels
+        barriers = _segment_barriers(F, s_grid, arc_labels(string.images, cvset), list(segment_bounds))
     else:
         barriers = _peak_barriers(F, s_grid)
     if not barriers:

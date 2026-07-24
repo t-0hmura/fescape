@@ -40,6 +40,17 @@ def auto_lambda(string: String) -> float:
     return 1.0 / max(d, 1e-6) ** 2
 
 
+def arc_labels(images: np.ndarray, cvset: CVSet) -> np.ndarray:
+    """Normalized cumulative arc-length position (in [0,1]) of each image along the path, periodic-aware.
+    These are the labels path_cv assigns to images and the s-coordinate the PMF is binned on, so segment
+    boundaries and any index->s mapping must go through here rather than through image-index fractions."""
+    images = np.asarray(images, float)
+    M = images.shape[0]
+    seg = np.sqrt(np.sum(cvset.diff(images[1:], images[:-1]) ** 2, axis=-1))   # (M-1,)
+    cum = np.concatenate([[0.0], np.cumsum(seg)])
+    return cum / cum[-1] if cum[-1] > 0 else np.linspace(0.0, 1.0, M)
+
+
 def path_cv(z: np.ndarray, images: np.ndarray, lam: float, cvset: CVSet
             ) -> Tuple[np.ndarray, np.ndarray]:
     """Branduardi path CVs. z: (...,nCV); images: (M,nCV). Returns (s in [0,1], zeta)."""
@@ -55,9 +66,7 @@ def path_cv(z: np.ndarray, images: np.ndarray, lam: float, cvset: CVSet
     # They differ once image spacing is deliberately non-uniform — e.g. extra windows packed around a
     # barrier — and there the index labels would silently redefine the progress coordinate (and hence the
     # PMF) for a path whose geometry never changed.
-    seg = np.sqrt(np.sum(cvset.diff(images[1:], images[:-1]) ** 2, axis=-1))   # (M-1,)
-    cum = np.concatenate([[0.0], np.cumsum(seg)])
-    t = cum / cum[-1] if cum[-1] > 0 else np.linspace(0.0, 1.0, M)
+    t = arc_labels(images, cvset)
     s = np.sum(t * w, axis=-1) / np.sum(w, axis=-1)
     # zeta = -(1/lam) log sum_k exp(-lam d2_k). Factoring out exp(-lam d2_min) for stability leaves the
     # d2_min offset, which must be added back or zeta loses that (configuration-dependent) term.

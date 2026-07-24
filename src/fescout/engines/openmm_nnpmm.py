@@ -167,7 +167,7 @@ class OpenMMEngine(MDEngine):
         """Atom indices of every water residue that has at least one atom in the ML region.
 
         Whole residues: freeing only part of a water would leave a half-rigid molecule."""
-        if resolve_mlip(self.cfg.get("mlip", "mace")) == "mm":
+        if resolve_mlip(self.cfg.get("mlip", "uma")) == "mm":
             return set()
         from ..resdata import WATER
         ml = set(self.ml_atoms)
@@ -189,7 +189,7 @@ class OpenMMEngine(MDEngine):
         rather than of the potential — with no error, no NaN, and a plausible-looking barrier. The default
         `method: oniom` uses the full MM system unchanged, so nothing downstream removes these.
         """
-        if resolve_mlip(self.cfg.get("mlip", "mace")) == "mm":
+        if resolve_mlip(self.cfg.get("mlip", "uma")) == "mm":
             return                      # pure MM: no ML region semantics, constraints are legitimate
         ml = set(self.ml_atoms)
         # EITHER endpoint, not both: a constraint straddling the boundary is equally unbreakable, and a
@@ -214,7 +214,7 @@ class OpenMMEngine(MDEngine):
         )
 
     def _make_mixed_system(self, topology, mm_system, positions_ang=None):
-        mlip = resolve_mlip(self.cfg.get("mlip", "mace"))
+        mlip = resolve_mlip(self.cfg.get("mlip", "uma"))
         if mlip == "mm":
             # Pure MM: no ML potential. The whole box runs at the AMBER (MM) level — for a system too
             # large for an ML region, or a purely conformational free energy along the CVs. The MM
