@@ -231,9 +231,10 @@ def _box_from_vectors(bv: np.ndarray) -> List[float]:
     truncated-octahedron boxes (Amber's default solvation box, angles ~109.47 deg) round-trip correctly."""
     a, b, c = np.asarray(bv[0]), np.asarray(bv[1]), np.asarray(bv[2])
     la, lb, lc = float(np.linalg.norm(a)), float(np.linalg.norm(b)), float(np.linalg.norm(c))
-    alpha = float(np.degrees(np.arccos(np.dot(b, c) / (lb * lc))))
-    beta = float(np.degrees(np.arccos(np.dot(a, c) / (la * lc))))
-    gamma = float(np.degrees(np.arccos(np.dot(a, b) / (la * lb))))
+    _ac = lambda x: float(np.degrees(np.arccos(np.clip(x, -1.0, 1.0))))  # clip: fp roundoff can push |cos|>1 -> NaN
+    alpha = _ac(np.dot(b, c) / (lb * lc))
+    beta = _ac(np.dot(a, c) / (la * lc))
+    gamma = _ac(np.dot(a, b) / (la * lb))
     return [la, lb, lc, alpha, beta, gamma]
 
 

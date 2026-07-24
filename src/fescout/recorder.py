@@ -22,9 +22,10 @@ def box6_from_vectors(bv: np.ndarray) -> List[float]:
     """[a, b, c, alpha, beta, gamma] (Angstrom / deg) from a 3x3 box-vector matrix (triclinic-safe)."""
     a, b, c = np.asarray(bv[0]), np.asarray(bv[1]), np.asarray(bv[2])
     la, lb, lc = float(np.linalg.norm(a)), float(np.linalg.norm(b)), float(np.linalg.norm(c))
-    al = float(np.degrees(np.arccos(np.dot(b, c) / (lb * lc))))
-    be = float(np.degrees(np.arccos(np.dot(a, c) / (la * lc))))
-    ga = float(np.degrees(np.arccos(np.dot(a, b) / (la * lb))))
+    _ac = lambda x: float(np.degrees(np.arccos(np.clip(x, -1.0, 1.0))))  # clip: fp roundoff can push |cos|>1 -> NaN
+    al = _ac(np.dot(b, c) / (lb * lc))
+    be = _ac(np.dot(a, c) / (la * lc))
+    ga = _ac(np.dot(a, b) / (la * lb))
     return [la, lb, lc, al, be, ga]
 
 
