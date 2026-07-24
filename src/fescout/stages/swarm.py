@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from .release import release_output
-from ..fe_core import run_production_fes
+from .umbrella import _run_or_fan_out
 
 
 def swarm_output(workdir: Path) -> Path:
@@ -61,8 +61,8 @@ def run_swarm(cfg: dict, workdir: Path, do_fes: bool = True, logger=print) -> Pa
                          smwst_kw=cfg["smwst"], outdir=out / "smwst", logger=logger)
     res = runner.run(init_positions=react)
 
-    run_production_fes(cfg, out, cvset, res.string, engine, runner.image_states, do_fes, logger,
-                       label="string")
+    _run_or_fan_out(cfg, out, cvset, res.string, engine, runner.image_states, do_fes, logger,
+                    label="string", segment_bounds=None, config_path=cfg.get("_config_path"))
     try:
         analysis.plot_convergence(res.history, out / "convergence.png")
     except Exception as exc:  # convergence plot is a best-effort extra

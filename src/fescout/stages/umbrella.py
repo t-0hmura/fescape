@@ -12,7 +12,6 @@ import numpy as np
 
 from .release import release_output
 from ..rxnpath import build_fixed_string
-from ..fe_core import run_production_fes
 
 
 def umbrella_output(workdir: Path) -> Path:
@@ -52,7 +51,37 @@ def run_umbrella_method(cfg: dict, workdir: Path, do_fes: bool = True, logger=pr
                          outdir=out / "init", logger=logger)
     runner.initialize(react)
 
-    run_production_fes(cfg, out, cvset, string, engine, runner.image_states, do_fes, logger,
-                       label="umbrella", segment_bounds=seg_bounds)
+    _run_or_fan_out(cfg, out, cvset, string, engine, runner.image_states, do_fes, logger,
+                    label="umbrella", segment_bounds=seg_bounds,
+                    config_path=cfg.get("_config_path"))
     logger(f"[umbrella] done -> {out}")
     return umbrella_output(workdir)
+
+
+def _run_or_fan_out(cfg, out, cvset, string, engine, image_states, do_fes, logger,
+                    label, segment_bounds, config_path):
+    """Serial in-process sampling (max_workers=1, default) OR per-window subprocess fan-out over GPUs.
+
+    The chained initialization already ran serially in the parent; only the independent production
+    sampling is parallelized."""
+    from ..fe_core import run_production_fes, finalize_fes
+
+    n_windows = len(string.images)
+    workers = int(cfg["fes"].get("max_workers", 1) or 1)
+    if workers <= 1 or n_windows < 2 or not do_fes:
+        run_production_fes(cfg, out, cvset, string, engine, image_states, do_fes, logger,
+                           label=label, segment_bounds=segment_bounds)
+        return
+    if not config_path:
+        raise ValueError("parallel windows need the config file path (cfg['_config_path']); "
+                         "run via the `fescout` CLI, or set fes.max_workers=1 for the in-process loop.")
+    from .. import parallel as par
+    # persist the string + seed states, free the parent's GPU, then fan out
+    par.persist_prep(Path(out), string, image_states, engine, logger=logger)
+    del engine
+    par.run_windows_parallel(str(config_path), Path(out), n_windows, cfg, logger=logger)
+    record = int(cfg["fes"].get("record_stride", 0) or 0) > 0
+    samples, rec_summary = par.collect_parallel(Path(out), n_windows, label, cfg["topology"],
+                                                record, logger=logger)
+    finalize_fes(cfg, Path(out), cvset, string, samples, rec_summary, logger=logger,
+                 label=label, segment_bounds=segment_bounds)

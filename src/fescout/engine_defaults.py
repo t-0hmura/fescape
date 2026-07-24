@@ -90,6 +90,16 @@ FES_KW: Dict[str, Any] = {
     "mbar_device": "auto",   # MBAR (pymbar/JAX) solve device: "auto"/"gpu" run on the GPU (fast), "cpu" forces
                              # the CPU. GPU runs WITHOUT XLA's default ~75%-VRAM preallocation, so it coexists
                              # with the resident MLIP instead of OOM-ing at the end of a run.
+    # --- per-window parallelism (production sampling only; MM prep + chained init stay serial) ---
+    "max_workers": 1,        # concurrent window-worker SUBPROCESSES in THIS job. 1 = the serial in-process
+                             # loop (default; unchanged). >1 fans the independent windows out over GPUs.
+                             # A subprocess per window (not fork/threads): CUDA is already initialized in the
+                             # parent after the chained init, and forking a live CUDA context is unsafe.
+    "max_workers_per_node": None,  # GPUs to round-robin over on this node; None => auto-detect from
+                                   # CUDA_VISIBLE_DEVICES / nvidia-smi. Workers are pinned one-per-GPU
+                                   # (worker k -> gpu k % max_workers_per_node) so max_workers should not
+                                   # exceed the node's GPU count for a single-node job.
+    "gpu_ids": None,         # explicit GPU id list to use (overrides detection), e.g. [0, 1, 2, 3].
 }
 
 

@@ -21,7 +21,6 @@ def run_production_fes(cfg: dict, outdir, cvset, string, engine, init_states,
     Returns {fes, recording, ts, barrier_kcal}."""
     from fescout import fes as fesmod, analysis
     from fescout.recorder import TrajectoryRecorder
-    from .tsextract import extract_ts
 
     out = Path(outdir)
     out.mkdir(parents=True, exist_ok=True)
@@ -44,7 +43,25 @@ def run_production_fes(cfg: dict, outdir, cvset, string, engine, init_states,
                                       init_states=init_states, recorder=recorder, logger=logger)
     finally:
         rec_summary = recorder.close() if recorder else None  # close even if sampling raises
+
+    return finalize_fes(cfg, out, cvset, string, samples, rec_summary, logger=logger,
+                        label=label, segment_bounds=segment_bounds, result=result)
+
+
+def finalize_fes(cfg: dict, out, cvset, string, samples, rec_summary, logger=print,
+                 label: str = "production", segment_bounds: Optional[List[int]] = None,
+                 result: Optional[dict] = None) -> dict:
+    """MBAR PMF -> forward barrier -> TS extraction -> plots, from already-collected window samples.
+
+    Shared by the serial in-process path (run_production_fes) and the per-window parallel path, which
+    concatenates its subprocess recordings into the same rec_summary shape first."""
+    from fescout import fes as fesmod, analysis
+    from .tsextract import extract_ts
+
+    out = Path(out)
+    result = result if result is not None else {"fes": None, "recording": None, "ts": [], "barrier_kcal": None}
     result["recording"] = rec_summary
+    wf = float(cfg["fes"]["window_force"])
 
     fes_result = fesmod.fes_mbar(samples, string.images, wf, cvset, fes_kw=cfg["fes"])
     # MBAR failure guards (do NOT save results/the stage sentinel, else the failure is logged as a
