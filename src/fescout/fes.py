@@ -160,19 +160,23 @@ def collect_window_samples(window_dir: str, n_windows: int) -> List[np.ndarray]:
 # --- PMF via MBAR ------------------------------------------------------------------------------
 def _configure_mbar_device(device: str) -> None:
     """Point pymbar's JAX backend at the requested device, BEFORE ``from pymbar import FES`` triggers the
-    jax import (env is only read at jax init). ``auto``/``gpu`` keep MBAR on the GPU (fast); ``cpu`` forces
-    the CPU. Either way XLA's default preallocation is turned OFF: on the GPU it otherwise grabs ~75 % of
-    VRAM on first use and OOMs against the resident MLIP (torch), which is what forced the v1 fallback. The
-    MBAR system (K windows x N samples) is small, so on-demand allocation is ample."""
+    jax import (env is only read at jax init). ``auto`` (default) => CPU; ``gpu`` => GPU; ``cpu`` => CPU.
+
+    Why auto = CPU: the MBAR system (K windows x N samples) is small and CPU-solves in seconds, while a
+    JAX/cuSolver GPU solve is FRAGILE on exactly the nodes fescout runs on — an old CUDA driver that forces
+    OpenMM onto OpenCL (CUDA_ERROR_UNSUPPORTED_PTX_VERSION) also makes jax's cuSolver crash mid-solve
+    (gpusolverDnCreate failed), which would throw away a whole run at the final MBAR. CPU has no VRAM
+    contention with the resident MLIP either. Use ``gpu`` explicitly only on a node with a known-good CUDA
+    stack and a large window set. Either way XLA preallocation is OFF (it otherwise grabs ~75 % of VRAM)."""
     import os
     import sys
     dev = str(device or "auto").lower()
     if dev not in ("auto", "gpu", "cpu"):
         raise ValueError(f"fes.mbar_device {device!r} must be 'auto', 'gpu', or 'cpu'")
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")  # honour an explicit outer override
-    if dev == "cpu":
+    if dev in ("cpu", "auto"):                # auto -> CPU: robust; the GPU solve crashes on OpenCL-fallback nodes
         os.environ["JAX_PLATFORM_NAME"] = "cpu"
-    else:                                     # gpu / auto: let jax pick the GPU (auto falls back to CPU itself)
+    else:                                     # explicit gpu opt-in
         os.environ.pop("JAX_PLATFORM_NAME", None)
     if "jax" in sys.modules:
         warnings.warn(
