@@ -39,7 +39,10 @@ ENGINE_KW: Dict[str, Any] = {
                              # all run through fescout's own per-step PythonForce — see fescout.mlmm)
     "ml_model": None,        # backend model name; None => backend default (MACE-OMOL-0 / uma-s-1p2 /
                              # orb_v3_conservative_omol). See fescout.backends.DEFAULT_MODEL.
-    "charge": 0,             # ML-region TOTAL charge (all ML backends read it via atoms.info; e.g. PRE=-2)
+    "charge": "auto",        # ML-region TOTAL charge. "auto" derives the integer charge from the
+                             # region's residue formal charges (correct for a charged ligand/residue);
+                             # an explicit int overrides. Leaving it 0 on a charged region silently ran
+                             # the charge-conditioned MLIP on the wrong electronic state.
     "spin": 1,               # ML-region spin multiplicity (via atoms.info)
     "task": "omol",          # UMA task head
     "precision": "auto",     # MLIP MODEL precision: "auto" | "fp32" | "fp64". auto => fp32 for all backends

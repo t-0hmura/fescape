@@ -60,6 +60,16 @@ def _validate_cvs(cvs: Any) -> None:
         for g in groups:
             if len(g) != per_group:
                 raise ValueError(f"cv[{i}] ({kind}): each atom group needs {per_group} indices, got {len(g)}: {g}")
+        # A user `period` is applied by MBAR (it wraps the CV difference) but NOT by the OpenMM restraint:
+        # distance restraints are non-periodic harmonics and the torsion restraint is a fixed 2*pi cosine.
+        # A period the sampling force does not honor makes the analysis bias disagree with what was sampled.
+        if "period" in sp and sp["period"] is not None:
+            if kind != "torsion":
+                raise ValueError(f"cv[{i}] ({kind}): a 'period' is only meaningful for a torsion CV; the "
+                                 "OpenMM restraint for a distance/distance_difference is non-periodic.")
+            if abs(float(sp["period"]) - 2.0 * 3.141592653589793) > 1e-6:
+                raise ValueError(f"cv[{i}] (torsion): 'period' must be 2*pi (the OpenMM cosine restraint is "
+                                 "2*pi-periodic); a reduced period would not match the sampled potential.")
 
 
 def _resolve_ml_region_union(cfg: dict) -> list:
@@ -138,9 +148,15 @@ def _resolve_engine_charge(cfg: Dict[str, Any]) -> None:
             formal = None
     if ch == "auto":
         if formal is None:
-            raise ValueError("engine.charge: auto needs a loadable topology + reactant to derive the "
-                             "ML-region charge from residue formal charges.")
-        cfg["engine"]["charge"] = formal
+            # Metadata-only load (topology not present/loadable, e.g. a schema check): cannot derive the
+            # charge here. Leave a resolvable sentinel of 0 with a loud warning; a real run has a loadable
+            # topology and resolves the correct integer. The engine also re-derives, so this never reaches
+            # a GPU run with the wrong charge silently.
+            warnings.warn("engine.charge: auto could not derive the ML-region charge (topology/reactant "
+                          "not loadable here); leaving 0 for this metadata-only load.", stacklevel=2)
+            cfg["engine"]["charge"] = 0
+        else:
+            cfg["engine"]["charge"] = formal
     elif isinstance(ch, str):
         raise ValueError(f"engine.charge {ch!r} is not an integer or 'auto'.")
     elif isinstance(ch, bool) or int(ch) != ch:

@@ -131,12 +131,13 @@ class OpenMMEngine(MDEngine):
         # Resolve the run's starting geometry BEFORE choosing a platform, so the platform probe (one force
         # eval, in select_platform) runs on the real coordinates — an all-zero-coordinate probe collapses
         # the ML region onto the origin and fails the MLIP forward for a reason unrelated to the platform.
+        from .._omm import input_box
         if positions_ang is not None:
             pos = np.asarray(positions_ang, float) * NM_PER_ANG * unit.nanometer
-            box = inpcrd.boxVectors if (inpcrd is not None and inpcrd.boxVectors is not None) else None
+            box = input_box(inpcrd) if inpcrd is not None else None
         elif inpcrd is not None:
             pos = inpcrd.positions
-            box = inpcrd.boxVectors
+            box = input_box(inpcrd)                 # topology box for a PDB, .boxVectors for an inpcrd
         else:
             raise ValueError("need positions (build(positions) or coords= file)")
 

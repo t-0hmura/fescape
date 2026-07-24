@@ -62,7 +62,10 @@ COMMITTOR_KW: Dict[str, Any] = {"n_shots": 100, "max_steps": 5000, "check_every"
                                 # optional [{basin_R, basin_P}, ...], one per extracted TS in order: a
                                 # multi-step reaction needs ADJACENT basins (TS1: R<->I, TS2: I<->P), not
                                 # one global R/P pair applied to every transition state.
-                                "basins": None}
+                                "basins": None,
+                                # optional explicit path to a TS structure to validate (overrides the
+                                # auto-located ts.rst7 / ts_*.rst7); relative to the config dir
+                                "ts": None}
 
 
 def deep_merge(base: dict, override: dict | None) -> dict:
