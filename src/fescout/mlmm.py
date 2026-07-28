@@ -1,11 +1,12 @@
-"""fescout's own additive-mechanical-embedding ML/MM system builder (no openmm-ml dependency).
+"""FEScout's mechanical-embedding ML/MM system builders (no openmm-ml dependency).
 
 E_total = E_ML(ML region [+ link-H])  +  E_MM  +  E_ML-MM
 
-- ``carve_mm_system`` returns E_MM + E_ML-MM: it removes the bonded terms INTERNAL to the ML set (keeping the
-  boundary-crossing bond/angle/torsion terms — those are the bonded part of the ML-MM coupling) and excludes
-  every ML-ML nonbonded pair (its LJ + Coulomb is supplied by the ML potential instead). This is a from-scratch
-  reimplementation of the MM half of openmm-ml's ``MLPotential.createMixedSystem`` (which fescout dropped).
+- ``carve_mm_system`` returns the bounded MM residual after analytically cancelling the model-internal MM
+  terms. It removes bonded terms INTERNAL to the ML set (keeping boundary-crossing terms) and excludes every
+  primary-image ML-ML nonbonded pair while retaining ML-MM and ML periodic-image interactions at MM level.
+  This is both the additive mechanical-embedding MM half and a numerically stable realization of subtractive
+  ONIOM: the individually singular full-MM/model-MM terms never enter OpenMM's fixed-point force buffer.
 - ``build_ml_force`` returns an ``openmm.PythonForce`` that evaluates E_ML on the ML region (plus one
   link-H per ML-MM boundary bond) with the backend ASE calculator (mechanical embedding: the ML calc sees
   no external MM charges). It gets the FULL-system positions each step (an openmm.PythonForce callback
@@ -69,24 +70,24 @@ def _validate_charge_spin(numbers: Sequence[int], charge: int, multiplicity: int
         )
 
 
-def carve_mm_system(system, ml_atoms, remove_constraints: bool = True,
-                    ml_cutoff=None, positions_ang=None):
-    """Return a NEW System equal to E_MM + E_ML-MM (the input System is untouched).
+def carve_mm_system(system, ml_atoms, remove_constraints: bool = True):
+    """Return a NEW System containing the bounded MM residual (the input System is untouched).
 
     Must run on the pure-MM System BEFORE the ML ``PythonForce`` is added — XmlSerializer cannot serialize a
     PythonForce, and this uses an XML round-trip to genuinely delete the internal bonded terms (OpenMM's
     HarmonicBond/Angle/PeriodicTorsion forces expose no removeBond/Angle/Torsion).
 
-    ``ml_cutoff`` (Angstrom) is the MLIP's RECEPTIVE FIELD — the distance beyond which the model provably
-    returns zero interaction between two ML atoms (for MACE: ``r_max`` x message-passing layers). Only
-    ML-ML pairs closer than this are excluded from MM, because only those are actually supplied by the ML
-    potential; a more distant ML-ML pair is left to MM. Excluding *every* ML-ML pair (``ml_cutoff=None``,
-    the openmm-ml behaviour) silently DELETES the interaction for pairs the MLIP never computes — harmless
-    for a small compact region, but it loses ~20 % of pairs in a 500-atom active-site pocket and ~34 % in an
-    850-atom one. ``positions_ang`` (N,3) is required to apply the criterion."""
+    Every ML-ML pair is excluded independent of the starting geometry. A fixed pair set selected from initial
+    distances is not a valid MD Hamiltonian: a moving pair would become double counted or omitted when it
+    crosses that classification. For periodic local MLIPs, OpenMM's periodic exception treatment removes the
+    primary-image interaction but leaves the conventional-MM approximation to ML periodic-image electrostatics.
+    This mirrors OpenMM-ML's ``mechanical`` embedding with ``mlLongRange=False``.
+
+    The same System is the symbolic value of ``MM(real,PBC)-MM(model,NoCutoff)`` when the model cluster is
+    kept in one periodic image and both calculations use the same real-atom parameters. It therefore avoids
+    materializing the two large cancelling force components separately."""
     import xml.etree.ElementTree as ET
 
-    import numpy as np
     import openmm as mm
 
     ml_set = set(int(a) for a in ml_atoms)
@@ -119,20 +120,11 @@ def carve_mm_system(system, ml_atoms, remove_constraints: bool = True,
                     constraints.remove(constraint)
     new_system = mm.XmlSerializer.deserialize(ET.tostring(root, encoding="unicode"))
 
-    # (b) exclude the ML-ML nonbonded pairs the ML potential ACTUALLY supplies, so they are not double
-    # counted with E_ML. (OpenMM keeps the PME reciprocal-space correction for excluded pairs, subtracting
-    # the erf term at the particle charges.) A pair farther apart than the MLIP's receptive field is NOT
-    # excluded: the model returns zero there, so MM must keep it or the interaction vanishes entirely.
+    # (b) exclude every primary-image ML-ML nonbonded pair.  This is a TOPOLOGICAL partition and therefore
+    # remains fixed throughout MD.  With PME, periodic exceptions retain the interactions with other images,
+    # which belong to the real-system residual because the vacuum model calculation has no periodic images.
     ml_list = list(int(a) for a in ml_atoms)
     pairs = [(ml_list[i], ml_list[j]) for i in range(len(ml_list)) for j in range(i)]
-    if ml_cutoff is not None:
-        if positions_ang is None:
-            raise ValueError("carve_mm_system: ml_cutoff needs positions_ang to measure ML-ML distances")
-        pos = np.asarray(positions_ang, dtype=float)
-        idx = np.asarray(ml_list, dtype=int)
-        d = np.linalg.norm(pos[idx][:, None, :] - pos[idx][None, :, :], axis=-1)
-        keep = d <= float(ml_cutoff)
-        pairs = [(ml_list[i], ml_list[j]) for i in range(len(ml_list)) for j in range(i) if keep[i, j]]
     for force in new_system.getForces():
         if isinstance(force, mm.NonbondedForce):
             for a1, a2 in pairs:
@@ -145,7 +137,7 @@ def carve_mm_system(system, ml_atoms, remove_constraints: bool = True,
     return new_system
 
 
-def build_ml_force(topology, ml_atoms, calc, charge: int = 0, spin: int = 1):
+def build_ml_force(topology, ml_atoms, calc, charge: int = 0, spin: int = 1, diagnostics=None):
     """An ``openmm.PythonForce`` that computes E_ML on the ML region (+ link-H) with the backend ASE ``calc``.
 
     Mechanical embedding: the ML calc sees only the ML atoms + link-H (no external MM point charges). Units
@@ -174,8 +166,6 @@ def build_ml_force(topology, ml_atoms, calc, charge: int = 0, spin: int = 1):
                       f"water EPW); they are excluded from the ML potential (kept as MM point charges).",
                       stacklevel=2)
     ml_numbers = [by_index[i].element.atomic_number for i in real_ml_idx]
-    pbc = topology.getPeriodicBoxVectors() is not None
-
     # link-H, one per ML/MM boundary bond: parent ML atom (ml_i), boundary MM atom (mm_i), and the constant
     # g-factor placing r_H = r_ML + g*(r_MM - r_ML). g is geometry-independent -> the force split is exact.
     links = find_boundary_bonds(topology, ml_atoms)
@@ -192,16 +182,30 @@ def build_ml_force(topology, ml_atoms, calc, charge: int = 0, spin: int = 1):
     capped_numbers = ml_numbers + [1] * n_link
     _validate_charge_spin(capped_numbers, charge, spin)
 
-    ase_atoms = Atoms(numbers=capped_numbers, pbc=pbc, calculator=calc)
+    # The high-level model is the isolated capped cluster.  The residual MM System owns all ML-MM and
+    # periodic-image interactions, so giving the MLIP the real cell would add a second periodic contribution.
+    ase_atoms = Atoms(numbers=capped_numbers, pbc=False, calculator=calc)
     ase_atoms.info["charge"] = int(charge)
     ase_atoms.info["spin"] = int(spin)                                # multiplicity 2S+1 (singlet = 1)
     idx = np.asarray(real_ml_idx, dtype=int)
+    particle_labels = {
+        i: f"{by_index[i].residue.name}{by_index[i].residue.id}/{by_index[i].name}"
+        for i in real_ml_idx
+    }
     E_SCALE = 1.0 / (ase.units.kJ / ase.units.mol)                    # eV     -> kJ/mol
     F_SCALE = 10.0 / (ase.units.kJ / ase.units.mol)                   # eV/Ang -> kJ/mol/nm
     positions = np.empty((n_ml + n_link, 3), dtype=float)
+    evaluation = 0
 
     def compute(state):
+        nonlocal evaluation
+        evaluation += 1
         pos = state.getPositions(asNumpy=True).value_in_unit(unit.angstrom)
+        if not np.all(np.isfinite(pos)):
+            bad = np.argwhere(~np.isfinite(pos))[:8].tolist()
+            raise FloatingPointError(
+                f"ML/MM evaluation {evaluation}: input positions contain NaN/Inf at [particle,xyz] {bad}"
+            )
         positions[:n_ml] = pos[idx]
         if n_link:
             r_ml = pos[link_ml_i]
@@ -223,35 +227,61 @@ def build_ml_force(topology, ml_atoms, calc, charge: int = 0, spin: int = 1):
                 )
             positions[n_ml:] = r_ml + link_g[:, None] * vec
         ase_atoms.set_positions(positions)
-        if pbc:
-            ase_atoms.set_cell(state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(unit.angstrom))
         energy = float(ase_atoms.get_potential_energy(apply_constraint=False)) * E_SCALE
+        _require_finite_component("E_ML energy", energy, evaluation)
         f = np.asarray(ase_atoms.get_forces(apply_constraint=False), dtype=float)  # eV/Ang, (n_ml+n_link, 3)
+        if f.shape != (n_ml + n_link, 3):
+            raise ValueError(
+                f"ML/MM evaluation {evaluation}: E_ML force shape {f.shape}, expected "
+                f"{(n_ml + n_link, 3)}"
+            )
+        _require_finite_component("E_ML forces", f, evaluation)
         forces = np.zeros((pos.shape[0], 3), dtype=float)
         forces[idx] = f[:n_ml]                                        # ML atoms' own force
         for k in range(n_link):                                      # redistribute each link-H force
             f_h = f[n_ml + k]
             forces[link_ml_i[k]] += (1.0 - link_g[k]) * f_h
             forces[link_mm_i[k]] += link_g[k] * f_h
-        return energy, (forces * F_SCALE).astype(np.float32)
+        forces *= F_SCALE
+        if diagnostics is not None:
+            diagnostics.clear()
+            diagnostics.update(
+                mode="symbolic",
+                evaluation=evaluation,
+                e_ml_kjmol=float(energy),
+                model_positions_ang=positions.copy(),
+                f_ml_kjmol_nm=f * F_SCALE,
+                correction_forces_kjmol_nm=forces.copy(),
+                real_ml_indices=idx.copy(),
+                link_ml_indices=link_ml_i.copy(),
+                link_mm_indices=link_mm_i.copy(),
+                link_g=link_g.copy(),
+            )
+        _require_finite_component("ML/MM correction forces", forces, evaluation)
+        _require_openmm_force_range(
+            "ML/MM correction forces", forces, evaluation, particle_labels=particle_labels)
+        return energy, forces
 
     force = mm.PythonForce(compute)
-    force.setUsesPeriodicBoundaryConditions(pbc)
+    force.setName("FEScout ML correction")
+    force.setForceGroup(31)
+    force.setUsesPeriodicBoundaryConditions(False)
     return force
 
 
-def build_oniom_force(topology, ml_atoms, calc, prmtop_path, charge: int = 0, spin: int = 1):
-    """Subtractive-ONIOM ``openmm.PythonForce``: ``E_ML^model - E_MM^model`` on the ML region (link-H caps
-    the ML calc only). Used ON TOP OF THE FULL, UNCARVED periodic MM system, so
+def build_oniom_force(topology, ml_atoms, calc, prmtop_path, charge: int = 0, spin: int = 1,
+                      diagnostics=None):
+    """Reference/debug literal ONIOM correction ``E_ML^model - E_MM^model``.
+
+    Add this force to the full, uncarved MM System to evaluate the literal expression
 
         E_total = E_MM^full,PBC  +  [ E_ML^model(ML+link-H, vacuum) - E_MM^model(ML-only, NoCutoff) ]
 
-    The ML-internal MM (bonded + nonbonded) is removed at the VACUUM (NoCutoff) level and replaced by the ML
-    potential, while the ML-MM, cross-region ML-ML, and ML periodic-IMAGE interactions all stay at MM level
-    inside ``E_MM^full`` (the vacuum model has no periodic images to subtract). So the MLIP never computes a
-    periodic image, and there is NO ``carve_mm_system`` — the full MM is a plain fast PME system with no
-    O(N^2) exceptions. ``E_MM^model`` is the ML atoms only (matching Amber params, no link-H — the link-H
-    lives purely in the ML high level, exactly as mlmm_toolkit's MLMMCore does)."""
+    This deliberately materializes the two cancelling MM terms and is therefore an oracle, not the production
+    GPU path: a singular full/model MM component can overflow OpenMM's fixed-point force buffer before the
+    sum is formed. Production ``method: oniom`` uses ``carve_mm_system`` plus ``build_ml_force`` to cancel
+    the identical model-internal MM terms while constructing the System. ``E_MM^model`` contains the real ML
+    atoms only (same Amber parameters, no link-H); link-H belongs only to the capped high-level model."""
     import warnings
 
     import ase.units
@@ -269,8 +299,6 @@ def build_oniom_force(topology, ml_atoms, calc, prmtop_path, charge: int = 0, sp
         warnings.warn(f"{len(ml_idx) - len(real_ml_idx)} ML-region particle(s) are virtual sites; excluded "
                       f"from the ML potential (kept as MM point charges in E_MM^full).", stacklevel=2)
     ml_numbers = [by_index[i].element.atomic_number for i in real_ml_idx]
-    pbc = topology.getPeriodicBoxVectors() is not None
-
     links = find_boundary_bonds(topology, ml_atoms)
     link_ml_i = np.asarray([ml for ml, _ in links], dtype=int)
     link_mm_i = np.asarray([mm_ for _, mm_ in links], dtype=int)
@@ -281,7 +309,10 @@ def build_oniom_force(topology, ml_atoms, calc, prmtop_path, charge: int = 0, sp
     _validate_charge_spin(ml_numbers + [1] * n_link, charge, spin)
 
     # --- E_ML^model: ML potential on the capped fragment (ML atoms + link-H), in vacuum ---
-    ase_atoms = Atoms(numbers=ml_numbers + [1] * n_link, pbc=pbc, calculator=calc)
+    # Deliberately no cell/PBC: E_MM^full already owns every periodic-image interaction. Giving the MLIP
+    # the full cell would add a second, model-dependent periodic contribution instead of replacing only
+    # the isolated model region's internal MM term.
+    ase_atoms = Atoms(numbers=ml_numbers + [1] * n_link, pbc=False, calculator=calc)
     ase_atoms.info["charge"] = int(charge)
     ase_atoms.info["spin"] = int(spin)
 
@@ -289,16 +320,31 @@ def build_oniom_force(topology, ml_atoms, calc, prmtop_path, charge: int = 0, sp
     mparm = parmed.load_file(prmtop_path)
     model_struct = mparm[real_ml_idx]                      # matching bonded/nonbonded params for the ML atoms
     model_sys = model_struct.createSystem(nonbondedMethod=mm_app_nocutoff(), constraints=None, rigidWater=False)
-    _model_plat = _first_platform(mm, ("CPU", "Reference"))   # optimized CPU for the small model MM
+    # This literal implementation exists as a numerical oracle. Reference avoids the CPU platform's
+    # single-precision force storage and makes symbolic-vs-literal comparisons meaningful.
+    _model_plat = mm.Platform.getPlatformByName("Reference")
     model_ctx = mm.Context(model_sys, mm.VerletIntegrator(1.0 * unit.femtoseconds), _model_plat)
 
     idx = np.asarray(real_ml_idx, dtype=int)
+    particle_labels = {
+        i: f"{by_index[i].residue.name}{by_index[i].residue.id}/{by_index[i].name}"
+        for i in real_ml_idx
+    }
     E_SCALE = 1.0 / (ase.units.kJ / ase.units.mol)
     F_SCALE = 10.0 / (ase.units.kJ / ase.units.mol)
     positions = np.empty((n_ml + n_link, 3), dtype=float)
+    evaluation = 0
 
     def compute(state):
+        nonlocal evaluation
+        evaluation += 1
         pos = state.getPositions(asNumpy=True).value_in_unit(unit.angstrom)
+        if not np.all(np.isfinite(pos)):
+            bad = np.argwhere(~np.isfinite(pos))[:8].tolist()
+            raise FloatingPointError(
+                f"ONIOM evaluation {evaluation}: input positions contain NaN/Inf at "
+                f"[particle,xyz] {bad}"
+            )
         positions[:n_ml] = pos[idx]
         if n_link:
             r_ml = pos[link_ml_i]
@@ -308,48 +354,120 @@ def build_oniom_force(topology, ml_atoms, calc, prmtop_path, charge: int = 0, sp
                 k = int(np.argmin(R))
                 raise ValueError(f"Degenerate ML/MM boundary bond ML={link_ml_i[k]}--MM={link_mm_i[k]}: "
                                  f"{R[k]:.3e} A")
-            positions[n_ml:] = r_ml + link_g[:, None] * vec
+            np.multiply(vec, link_g[:, None], out=positions[n_ml:])
+            positions[n_ml:] += r_ml
         ase_atoms.set_positions(positions)
-        if pbc:
-            ase_atoms.set_cell(state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(unit.angstrom))
         # E_ML^model (eV -> kJ/mol) on ML + link-H
         e_ml = float(ase_atoms.get_potential_energy(apply_constraint=False)) * E_SCALE
+        _require_finite_component("E_ML energy", e_ml, evaluation)
         f_ml = np.asarray(ase_atoms.get_forces(apply_constraint=False), dtype=float) * F_SCALE  # kJ/mol/nm
+        if f_ml.shape != (n_ml + n_link, 3):
+            raise ValueError(
+                f"ONIOM evaluation {evaluation}: E_ML force shape {f_ml.shape}, expected "
+                f"{(n_ml + n_link, 3)}"
+            )
+        _require_finite_component("E_ML forces", f_ml, evaluation)
         # E_MM^model (already kJ/mol, kJ/mol/nm) on the ML atoms only
         model_ctx.setPositions(pos[idx] * NM_PER_ANG)
         mst = model_ctx.getState(getEnergy=True, getForces=True)
         e_mm = mst.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
+        _require_finite_component("E_MM_model energy", e_mm, evaluation)
         f_mm = np.asarray(mst.getForces(asNumpy=True).value_in_unit(unit.kilojoule_per_mole / unit.nanometer))
-
+        if f_mm.shape != (n_ml, 3):
+            raise ValueError(
+                f"ONIOM evaluation {evaluation}: E_MM_model force shape {f_mm.shape}, expected {(n_ml, 3)}"
+            )
+        _require_finite_component("E_MM_model forces", f_mm, evaluation)
         energy = e_ml - e_mm
         forces = np.zeros((pos.shape[0], 3), dtype=float)
-        forces[idx] = f_ml[:n_ml] - f_mm                  # ML real atoms: F_ML - F_MM(model)
+        forces[idx] = f_ml[:n_ml]                           # ML real atoms: F_ML - F_MM(model)
+        forces[idx] -= f_mm
         for k in range(n_link):                           # link-H force (ML only) via the scaled Jacobian
             f_h = f_ml[n_ml + k]
             forces[link_ml_i[k]] += (1.0 - link_g[k]) * f_h
             forces[link_mm_i[k]] += link_g[k] * f_h
-        return energy, forces.astype(np.float32)
+        if diagnostics is not None:
+            diagnostics.clear()
+            diagnostics.update(
+                evaluation=evaluation,
+                e_ml_kjmol=float(e_ml),
+                e_mm_model_kjmol=float(e_mm),
+                model_positions_ang=positions.copy(),
+                f_ml_kjmol_nm=f_ml.copy(),
+                f_mm_model_kjmol_nm=f_mm.copy(),
+                correction_forces_kjmol_nm=forces.copy(),
+                real_ml_indices=idx.copy(),
+                link_ml_indices=link_ml_i.copy(),
+                link_mm_indices=link_mm_i.copy(),
+                link_g=link_g.copy(),
+            )
+        _require_finite_component("ONIOM correction energy", energy, evaluation)
+        _require_finite_component("ONIOM correction forces", forces, evaluation)
+        _require_openmm_force_range(
+            "E_MM_model forces", f_mm, evaluation, particle_indices=idx,
+            particle_labels=particle_labels)
+        _require_openmm_force_range(
+            "ONIOM correction forces", forces, evaluation,
+            particle_labels=particle_labels)
+        # Return the native float64 work array.  PythonForce converts it to the Context precision itself;
+        # pre-casting here only discards cancellation precision on a double-precision ML/MM Context.
+        return energy, forces
 
     force = mm.PythonForce(compute)
-    force.setUsesPeriodicBoundaryConditions(pbc)
+    force.setName("FEScout ONIOM correction")
+    force.setForceGroup(31)
+    force.setUsesPeriodicBoundaryConditions(False)
     return force
+
+
+def _require_finite_component(name, value, evaluation: int) -> None:
+    """Fail at the first non-finite ONIOM component, before it becomes an opaque coordinate NaN."""
+    import numpy as np
+
+    arr = np.asarray(value)
+    if np.all(np.isfinite(arr)):
+        return
+    bad = np.argwhere(~np.isfinite(arr))[:8].tolist()
+    finite = np.abs(arr[np.isfinite(arr)])
+    max_finite = float(finite.max()) if finite.size else None
+    raise FloatingPointError(
+        f"ONIOM evaluation {evaluation}: {name} contains NaN/Inf at indices {bad}; "
+        f"max_abs_finite={max_finite}"
+    )
+
+
+def _require_openmm_force_range(
+        name, value, evaluation: int, particle_indices=None, particle_labels=None) -> None:
+    """Fail before OpenMM's common-platform fixed-point force buffer overflows.
+
+    CUDA/OpenCL/HIP add every force to a signed 64-bit buffer after multiplying it by 2**32, so one
+    Cartesian component must satisfy ``abs(F) < 2**31`` in kJ/mol/nm.  Subtractive ONIOM can encounter
+    much larger *intermediate* MM-model forces even when the intended high-minus-low result is moderate.
+    Once converted, those terms cannot be cancelled reliably; report the physical collapse instead of
+    allowing an opaque coordinate NaN several steps later.
+    """
+    import numpy as np
+
+    arr = np.asarray(value)
+    if arr.size == 0:
+        return
+    flat = int(np.argmax(np.abs(arr)))
+    row, axis = np.unravel_index(flat, arr.shape)
+    component = float(arr[row, axis])
+    limit = float(2**31)
+    if abs(component) < limit:
+        return
+    particle = int(particle_indices[row]) if particle_indices is not None else int(row)
+    atom = ""
+    if particle_labels is not None and particle in particle_labels:
+        atom = f", atom={particle_labels[particle]}"
+    raise FloatingPointError(
+        f"ONIOM evaluation {evaluation}: {name} exceeds the OpenMM common-platform force range "
+        f"abs(F)<2**31 kJ/mol/nm at particle={particle}, axis={'xyz'[axis]}, "
+        f"component={component:.9g}{atom}; the model geometry has entered a singular/overlap regime"
+    )
 
 
 def mm_app_nocutoff():
     import openmm.app as app
     return app.NoCutoff
-
-
-def _first_platform(mm, names):
-    """Return the first available OpenMM Platform among ``names`` (falls back to the last).
-
-    The subtractive-ONIOM ``E_MM^model`` runs on a tiny ML-only system, so the optimized CPU platform is
-    both fast and exact; Reference is the always-present fallback. The choice never affects correctness
-    (both are double-precision exact) — only per-step speed."""
-    last = None
-    for name in names:
-        try:
-            return mm.Platform.getPlatformByName(name)
-        except Exception:
-            last = name
-    return mm.Platform.getPlatformByName(last)

@@ -6,7 +6,7 @@ machinery (which checks those files) drives skip/force/--from behaviour exactly 
 import pytest
 
 from fescout.pipeline import (STAGES, status, run_pipeline, run_single_stage, run_umbrella_pipeline,
-                              _stage_index)
+                              _expected_fp, _stage_index)
 from fescout.stages.minimize import min_output
 from fescout.stages.equilibrate import eq_output
 from fescout.stages.release import release_output
@@ -181,10 +181,119 @@ def test_umbrella_pipeline_force_reruns(stubbed):
     assert _stage_names(calls) == ["minimize", "equilibrate", "release", "umbrella"]
 
 
+def test_umbrella_array_phases_mark_complete_only_at_collect(stubbed, monkeypatch):
+    from fescout.stages.umbrella import umbrella_output
+    from fescout.stages.ts import committor_output
+    calls, wd = stubbed
+    run_umbrella_pipeline(_CFG, wd, logger=lambda *a: None)  # establish current MM prep
+    committor_output(wd).parent.mkdir(parents=True, exist_ok=True)
+    committor_output(wd).write_text("stale")
+    calls.clear()
+
+    def prepare(cfg, workdir, logger=print):
+        calls.append(("prepare", None))
+
+    def window(cfg, workdir, index, logger=print):
+        calls.append(("window", index))
+
+    def collect(cfg, workdir, logger=print):
+        calls.append(("collect", None))
+        umbrella_output(workdir).parent.mkdir(parents=True, exist_ok=True)
+        umbrella_output(workdir).write_text("fes")
+
+    monkeypatch.setattr("fescout.stages.umbrella.prepare_umbrella_method", prepare)
+    monkeypatch.setattr("fescout.stages.umbrella.run_umbrella_window", window)
+    monkeypatch.setattr("fescout.stages.umbrella.collect_umbrella_method", collect)
+
+    assert not run_umbrella_pipeline(_CFG, wd, phase="prepare", logger=lambda *a: None)["umbrella"]
+    assert not committor_output(wd).exists()
+    assert not run_umbrella_pipeline(_CFG, wd, phase="window", window=7,
+                                     logger=lambda *a: None)["umbrella"]
+    assert run_umbrella_pipeline(_CFG, wd, phase="collect", logger=lambda *a: None)["umbrella"]
+    assert calls == [("prepare", None), ("window", 7), ("collect", None)]
+
+
+def test_umbrella_window_rerun_invalidates_prior_fes_and_committor(stubbed, monkeypatch):
+    from fescout.stages.umbrella import umbrella_output
+    from fescout.stages.ts import committor_output
+
+    _calls, wd = stubbed
+    run_umbrella_pipeline(_CFG, wd, logger=lambda *a: None)
+    committor_output(wd).parent.mkdir(parents=True, exist_ok=True)
+    committor_output(wd).write_text("stale")
+    assert umbrella_output(wd).exists() and committor_output(wd).exists()
+
+    monkeypatch.setattr(
+        "fescout.stages.umbrella.run_umbrella_window",
+        lambda cfg, workdir, index, logger=print: None,
+    )
+    result = run_umbrella_pipeline(
+        _CFG, wd, phase="window", window=3, logger=lambda *a: None)
+
+    assert not result["umbrella"]
+    assert not umbrella_output(wd).exists()
+    assert not committor_output(wd).exists()
+
+
+def test_concurrent_window_invalidation_uses_unique_manifest_temporaries(stubbed, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import json
+
+    from fescout import pipeline
+    from fescout.stages.umbrella import umbrella_output
+    from fescout.stages.ts import committor_output
+
+    _calls, wd = stubbed
+    run_umbrella_pipeline(_CFG, wd, logger=lambda *a: None)
+    committor_output(wd).parent.mkdir(parents=True, exist_ok=True)
+    committor_output(wd).write_text("stale")
+    monkeypatch.setattr(
+        "fescout.stages.umbrella.run_umbrella_window",
+        lambda cfg, workdir, index, logger=print: None,
+    )
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        results = list(pool.map(
+            lambda i: run_umbrella_pipeline(
+                _CFG, wd, phase="window", window=i, logger=lambda *a: None),
+            range(48),
+        ))
+
+    assert results == [{"umbrella": False}] * 48
+    assert not umbrella_output(wd).exists()
+    assert not committor_output(wd).exists()
+    manifest = pipeline._manifest_file(wd)
+    json.loads(manifest.read_text())
+    assert not list(manifest.parent.glob(f".{manifest.name}.*.tmp"))
+
+
+def test_attempted_umbrella_reprepare_invalidates_old_publication(tmp_path):
+    from fescout.stages.umbrella import _invalidate_published_preparation
+
+    out = tmp_path / "d_umbrella"
+    out.mkdir()
+    marker = out / "preparation.json"
+    marker.write_text('{"generation": "old"}')
+
+    _invalidate_published_preparation(out)
+
+    assert not marker.exists()
+
+
 # --- fingerprint manifest: content-change detection, idempotent per-stage, cross-method invalidation ---
 _CFG = {"md": {"minimize": {"steps": 1}, "equilibrate": {}, "release": {}}, "engine": {},
         "smwst": {}, "swarm": {}, "fes": {"window_steps": 100}, "cvs": [], "ml_region": [0],
         "restraint_force_k": 60.0}
+
+
+def test_mechanical_embedding_compatibility_key_does_not_invalidate_preparation(tmp_path):
+    base = {**_CFG, "engine": {"mlip": "uma", "method": "oniom"}}
+    with_defaults = {
+        **base,
+        "engine": {**base["engine"], "embedding": "mechanical"},
+    }
+    assert _expected_fp(base, tmp_path, "umbrella", {}) == \
+        _expected_fp(with_defaults, tmp_path, "umbrella", {})
 
 
 def test_config_change_reruns_only_affected_stage(stubbed):

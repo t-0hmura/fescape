@@ -22,7 +22,8 @@ engine:
 
 smwst: {n_images: 16, n_iterations: 40}
 swarm: {n_swarm: 16, swarm_steps: 20, equil_steps: 1000}
-fes:   {window_force: 40, window_steps: 100000, n_bins_s: 24, record_stride: 10}
+fes:   {window_force: 40, window_steps: 100000, n_bins_s: 24, record_stride: 10,
+        require_internal_maximum: false}  # conformational PMF, not a reaction-barrier path
 
 reaction_path:
   segments:

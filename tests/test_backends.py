@@ -108,12 +108,33 @@ def test_md_precision_rejects_mlip_token():
 # --- validate_engine ---------------------------------------------------------------------------
 
 def test_validate_engine_accepts_good_and_rejects_bad():
-    validate_engine({"mlip": "uma", "precision": "fp64", "md_precision": "auto"})   # ok, no raise
+    validate_engine({"mlip": "uma", "precision": "fp64", "md_precision": "auto",
+                     "mlip_compile": True})                                         # ok, no raise
     validate_engine({"mlip": "mm"})                                                 # ok
     with pytest.raises(ValueError):
         validate_engine({"mlip": "orb", "precision": "float64"})                    # bad precision token
     with pytest.raises(ValueError):
         validate_engine({"mlip": "xyz"})                                            # bad backend
+    with pytest.raises(ValueError, match="mlip_compile"):
+        validate_engine({"mlip": "uma", "mlip_compile": "yes"})
+    with pytest.raises(ValueError, match="no MLIP"):
+        validate_engine({"mlip": "mm", "mlip_compile": True})
+
+
+@pytest.mark.parametrize("mlip,builder_name", [
+    ("mace", "_build_mace"), ("uma", "_build_uma"), ("orb", "_build_orb"),
+])
+def test_build_ase_calculator_propagates_mlip_compile(monkeypatch, mlip, builder_name):
+    import fescout.backends as backends
+    seen = {}
+
+    def fake(*args):
+        seen["args"] = args
+        return object()
+
+    monkeypatch.setattr(backends, builder_name, fake)
+    build_ase_calculator(mlip, mlip_compile=True)
+    assert seen["args"][-1] is True
 
 
 # --- build_ase_calculator ----------------------------------------------------------------------
@@ -175,6 +196,7 @@ def test_config_backend_defaults(tmp_path):
     """))
     assert cfg["engine"]["mlip"] == "uma"   # package default backend
     assert cfg["engine"]["precision"] == "auto"
+    assert cfg["engine"]["mlip_compile"] is False
     assert cfg["engine"]["md_precision"] == "auto"
     # ml_model is absent at the config level (the full engine defaults are applied when the engine is
     # built); an absent/None model resolves to the backend default.

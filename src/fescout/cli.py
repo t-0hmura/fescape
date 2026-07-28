@@ -15,7 +15,7 @@ product:  product.rst7         # MD-ready product coordinates
 
 ml_region: [ ]                 # reactive region: 0-based atom indices, or {amber_mask: ":LIG"}, or
                                # {residues: [N, ...]} (resolved via ParmEd against the topology)
-restraint_force_k: 60.0        # swarm CV restraint (kcal/mol per CV-unit^2)
+restraint_force_k: 60.0        # string/swarm + seed-preparation restraint (kcal/mol per CV-unit^2)
 cvs:                           # fescout collective variables
   - {kind: distance, atoms: [[0, 1]], name: cv0}
   - {kind: distance, atoms: [[2, 3]], name: cv1}
@@ -37,10 +37,10 @@ md:                            # MM endpoint prep (OpenMM, full PME box, nothing
 # precision (MLIP model): auto = fp32 (all backends; MD default, ~1.6-2.3x faster than fp64, no Hessian
 #   here) | fp32 | fp64. fp64 is the higher-accuracy opt-in; keep md_precision auto either way.
 # md_precision (OpenMM platform): auto = double for ML/MM, mixed for mm | double | mixed | single
-engine: {mlip: mace, ml_model: MACE-OMOL-0, precision: auto, md_precision: auto, platform: auto, timestep_fs: 1.0, temperature_K: 300, charge: 0, spin: 1}
+engine: {mlip: mace, ml_model: MACE-OMOL-0, precision: auto, mlip_compile: false, md_precision: auto, platform: auto, timestep_fs: 0.5, temperature_K: 300, charge: 0, spin: 1}
 smwst:  {n_images: 16, n_iterations: 60}            # `string` method only
-swarm:  {n_swarm: 20, swarm_steps: 20, equil_steps: 2000}
-fes:    {window_force: 60, window_steps: 200000, n_bins_s: 50, record_stride: 10}  # record energy+structure every N steps
+swarm:  {n_swarm: 20, swarm_steps: 20, equil_steps: 2000, initialize_method: steered_md, steer_steps: 2000, steer_stages: 20, seed_check_stride: 50, seed_max_spacing_fraction: 0.5}
+fes:    {window_force: 60, window_steps: 200000, n_bins_s: 50, sample_stride: 10, record_stride: 10, energy_stride: 0, decorrelate: true, min_effective_samples: 50, min_neighbor_overlap: 0.03, require_internal_maximum: true}
 
 # `string` (optional): seed the initial path with intermediate structures (same topology), R -> I... -> P
 # intermediates: [int1.rst7]
@@ -127,7 +127,11 @@ def string(config, workdir, frm, to, force, do_fes) -> None:
 @click.option("-w", "--workdir", default=None)
 @click.option("--force", is_flag=True, help="rerun even if outputs exist")
 @click.option("--fes/--no-fes", "do_fes", default=True, help="run umbrella+MBAR FES")
-def umbrella(config, workdir, force, do_fes) -> None:
+@click.option("--phase", type=click.Choice(["full", "prepare", "window", "collect"]),
+              default="full", show_default=True,
+              help="split prepare, one array window, and collect; full preserves the existing workflow")
+@click.option("--window", type=int, default=None, help="zero-based window index for --phase window")
+def umbrella(config, workdir, force, do_fes, phase, window) -> None:
     """Umbrella sampling along your fixed reaction coordinate: MM prep -> umbrella/MBAR -> TS.
 
     Define the path in `reaction_path` (CV-space segments; single = concerted, multiple = multi-step)."""
@@ -135,7 +139,8 @@ def umbrella(config, workdir, force, do_fes) -> None:
     from .pipeline import run_umbrella_pipeline
     cfg = load_config(config)
     wd = workdir or cfg["_root"]
-    st = run_umbrella_pipeline(cfg, wd, force=force, do_fes=do_fes, logger=click.echo)
+    st = run_umbrella_pipeline(cfg, wd, force=force, do_fes=do_fes, phase=phase,
+                               window=window, logger=click.echo)
     click.echo(f"[fescout] umbrella status: {st}")
 
 

@@ -74,6 +74,17 @@ class MDEngine(abc.ABC):
         """Current periodic box vectors (3,3) in Angstrom, or None if non-periodic / unknown."""
         return None
 
+    def record_observables(self, include_energy: bool = False) -> dict:
+        """Return one recording snapshot; concrete engines can collapse backend state reads."""
+        pos = np.asarray(self.get_positions(), float)
+        cv = (self.cvset.value(pos) if pos.ndim == 2 and pos.shape[-1] == 3 else self.cv())
+        return {
+            "positions": pos,
+            "box": self.get_box(),
+            "cv": np.asarray(cv, float),
+            "energy": float(self.potential_energy()) if include_energy else None,
+        }
+
     @abc.abstractmethod
     def save_state(self) -> Any:
         ...

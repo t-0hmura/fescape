@@ -38,8 +38,12 @@ fescout ts       -> d_committor/   committor (pB): shoot unbiased trajectories f
                                    classify into the R/P basins. n_shot_points>1 -> committor distribution.
 ```
 
-- `string`/`umbrella` record energy + structure every `record_stride` production steps
-  (the built-in `TrajectoryRecorder` -> AMBER NetCDF + npz) and extract the TS structure(s) at the PMF
+- `string`/`umbrella` sample MBAR CVs at `sample_stride`, record structures at `record_stride`, and record
+  energy only at an explicit `energy_stride` (the built-in `TrajectoryRecorder` -> AMBER NetCDF + npz).
+- Split umbrella jobs bind preparation to seed/path inputs and bind each window marker separately to its
+  resolved force/equilibration/steps/strides. Analysis-only changes reuse all samples; a
+  `window_steps_by_index` change makes only the named window stale.
+  They extract the TS structure(s) at the PMF
   barrier(s) (`tsextract`, one `ts_k.rst7` per barrier for multi-step). `ts` reads those + shoots.
 - The FES tail (record -> umbrella/MBAR -> TS extraction) is shared by `string` and `umbrella` in
   `fe_core.run_production_fes`; they differ only in how the window string is produced (SMwST vs fixed RC).
@@ -60,15 +64,20 @@ reactant: reactant.rst7
 product:  product.rst7
 ml_region: [ ... ]          # 0-based indices of the reactive region
 cvs: [ ... ]                # CV specs (distance / distance_difference / torsion)
-restraint_force_k: 60.0     # swarm CV restraint
+restraint_force_k: 60.0     # string/swarm and seed-preparation CV restraint
 md:
   minimize:    {steps: 5000}
   equilibrate: {restraint_weights: [10,10,5,2,1,0.5,0.2,0.1], per_stage_ps: 25, nvt_ps: 50}
   release:     {ps: 200}    # restraint-free MD to relax
-engine: {mlip: mace, ml_model: MACE-OMOL-0, charge: -2, spin: 1, precision: auto, md_precision: auto, platform: auto, temperature_K: 300}
+engine: {mlip: mace, method: oniom, embedding: mechanical, ml_model: MACE-OMOL-0, charge: -2, spin: 1, precision: auto, mlip_compile: false, md_precision: auto, platform: auto, temperature_K: 300}
 smwst: {n_images: 16, n_iterations: 60}      # string method only
-swarm: {n_swarm: 20, swarm_steps: 20, equil_steps: 2000}
-fes:   {window_force: 60, window_steps: 200000, n_bins_s: 50, record_stride: 10}
+swarm: {n_swarm: 20, swarm_steps: 20, equil_steps: 2000,
+        initialize_method: steered_md, steer_steps: 2000, steer_stages: 20,
+        seed_check_stride: 50, seed_max_spacing_fraction: 0.5}
+fes:   {window_force: 60, window_steps: 200000, n_bins_s: 50,
+        sample_stride: 10, record_stride: 10, energy_stride: 0,
+        decorrelate: true, min_effective_samples: 50,
+        min_neighbor_overlap: 0.03, require_internal_maximum: true}
 
 # string: optional initial path through intermediate structures (same topology)
 intermediates: [int1.rst7]
@@ -86,15 +95,16 @@ committor:
   n_shot_points: 1            # >1 -> committor distribution over near-barrier frames
 ```
 
-`engine`/`smwst`/`swarm`/`fes` blocks are passed straight to the SMwST/FES engine core. fescout owns `md.*` (the MM prep),
-`reaction_path`/`committor`/`intermediates`/`record_stride`, and the orchestration.
+`engine`/`smwst`/`swarm`/`fes` blocks configure the corresponding engine and sampling cores. fescout owns
+`md.*` (the MM prep), `reaction_path`/`committor`/`intermediates`, and the orchestration.
 
 ## Backends (`fescout/backends.py`)
 
 Every ML backend is built as an **energy+forces ASE calculator** and driven inside the periodic OpenMM box
-through fescout's own per-step `openmm.PythonForce` (fescout.mlmm) that sets the ML-region positions/cell,
-calls `get_potential_energy`/`get_forces`, and (once) writes `engine.charge`/`spin` onto `atoms.info`, which
-each model reads at evaluation time. So a backend only needs energy + forces; the Hessian / freeze / pysis
+through fescout's own per-step `openmm.PythonForce` (fescout.mlmm). The force gives the calculator an
+isolated capped ML-region cluster, calls `get_potential_energy`/`get_forces`, and writes
+`engine.charge`/`spin` onto `atoms.info`, which each model reads at evaluation time. The periodic MM
+residual owns cell/image interactions. A backend therefore only needs energy + forces; the Hessian / freeze / pysis
 machinery of `pdb2reaction`'s backends is a TS-path concern and is dropped here. `backends.py` mirrors
 `pdb2reaction.backends` (independent repos — the duplication is intentional), reduced to that ASE calculator:
 
@@ -120,31 +130,24 @@ The MM topology is fixed, so it cannot make or break a bond. `ml_region` is then
 
 ### ML/MM engine (`fescout/mlmm.py`) — two methods (`engine.method`)
 
-Both methods are **mechanical embedding** (the ML calculator sees no external MM point charges) and share
-the link-H machinery; they differ in how the ML-internal MM energy is removed.
+**`method: oniom` (subtractive, DEFAULT).** Its literal definition is
+`E = E_MM(real,PBC) + E_ML(model+link-H,vacuum) − E_MM(model real atoms,NoCutoff)`. Evaluating the two MM
+forces separately is numerically unsafe on GPU: an individually singular force can overflow OpenMM's
+fixed-point force buffer before the final sum cancels it. Production therefore performs the subtraction
+**symbolically while constructing the System**. `carve_mm_system` deletes model-internal bonded terms and
+adds zero ML–ML primary-image exceptions; `build_ml_force` then adds the vacuum capped-model ML energy.
+The literal implementation remains Reference-only as a test/debug oracle. NoCutoff and PME regression tests
+compare the two forms directly and require the total energy and every atomic force to agree.
 
-**`method: oniom` (subtractive, DEFAULT).** `E = E_MM^full,PBC + [E_ML^model(ML+link-H, vacuum) −
-E_MM^model(ML-only, NoCutoff)]`. The full MM system is **unchanged** — a plain fast PME box, no exceptions —
-and a per-step `build_oniom_force` PythonForce removes the ML-internal MM at the *vacuum* level and adds the
-ML potential. The ML-MM, cross-region ML-ML and ML **periodic-image** interactions all stay at MM level in
-`E_MM^full` (the vacuum model has no images to subtract), so the MLIP never computes a periodic image and
-there is no `carve_mm_system`. This is the periodic mechanical-embedding form of ONIOM (cf. Kobayashi &
-Nanbu's PME-ONIOM); it is what a **large active-site pocket** under PBC wants. Validated by finite difference
-(forces = the exact gradient of `E_ML^model − E_MM^model`, link-H included).
+**`method: qmmm` (additive).** `E = E_ML(model,vacuum) + E_MM(environment) + E_ML-MM`. With fixed Amber
+charges (mechanical embedding), this is algebraically the same Hamiltonian as the symbolically simplified
+ONIOM expression above, so both method names intentionally use the same bounded System construction. Every
+ML–ML primary-image pair is excluded by a topology-fixed pair set; periodic exceptions preserve the
+`MM(real,PBC) − MM(model,NoCutoff)` residual, including ML periodic-image interactions at MM level. Selecting
+pairs once from the initial distance would not define a valid MD Hamiltonian.
 
-**`method: qmmm` (additive).** `E = E_ML + E_MM + E_ML-MM`. `carve_mm_system` takes the pure-MM `System` and
-deletes every bonded term **internal** to the ML set (keeping boundary-crossing terms = the bonded part of
-`E_ML-MM`) and excludes the ML-ML nonbonded pairs the ML potential supplies; `build_ml_force` adds `E_ML`.
-Simpler energy expression, but it excludes ML-ML nonbonded from the **periodic PME** MM: that is O(N²)
-exceptions (2.4× more at 495 atoms) plus a subtle ML-self-image treatment ONIOM sidesteps. **Only ML-ML
-pairs within the MLIP's receptive field are excluded** (`ml_cutoff = r_max × message-passing layers`, e.g.
-MACE-OMOL 6 Å × 3 = 18 Å): a pair farther apart gets zero from the local ML potential, so MM must keep it —
-excluding *every* pair (the openmm-ml behaviour) deletes the interaction from both sides (~20 % of pairs in a
-500-atom pocket, ~34 % at 850). Harmless for a region smaller than the receptive field.
-
-Common to both: the ML calculator sees
-only the ML atoms (no external MM point charges); the ML↔MM electrostatics are MM–MM point-charge terms in
-`E_ML-MM`.
+`engine.embedding: mechanical` keeps ML↔MM electrostatics as fixed-charge MM terms and the MLIP sees only
+the vacuum model. It is the only supported embedding mode and remains valid for link-H regions.
 
 **Link-H at a cut bond.** When `ml_region` cuts a covalent bond (ML region = part of a residue, not a whole
 molecule), each ML/MM boundary bond gets a **link-H** (the ML/MM link atom; "cap-H" is cluster-model
@@ -158,13 +161,12 @@ validated at build, with an actionable error). This has no openmm-ml equivalent 
 atoms), so it is validated by finite difference against the returned forces at the two frontier atoms.
 
 **No virtual sites in the ML region.** An MLIP has no extra-point particle, so a virtual site (e.g. an OPC
-water's EPW) cannot be in the ML region: it would be dropped from the ML fragment while its MM charge stayed
-in `E_MM^full`, double-counting its electrostatics (or mis-carving them in `qmmm`). The `{within}` selector
+water's EPW) cannot be represented by the ML model. The `{within}` selector
 therefore never sweeps a **solvent-water** residue into the region — bulk pocket waters belong at MM level in
-`E_MM^full`, and a specific catalytic water must be named explicitly — and `resolve_ml_atoms` rejects any
+the periodic MM residual, and a specific catalytic water must be named explicitly — and `resolve_ml_atoms` rejects any
 virtual site brought in by an explicit selector. So the model-MM set exactly matches the ML real-atom set
 (the model-MM partial-charge sum stays non-integer under `exclude_backbone`, which is correct: the Cα-Cβ cut
-splits a residue's charge, and `E_MM^full` uses those same partials, so the pairwise terms still cancel).
+splits a residue's charge, and the real/model MM terms use those same partials, so they still cancel).
 
 `backends.py` keeps every torch/mace/fairchem/orb import inside the per-backend builder, so the module (and
 the `resolve_*` logic the CPU tests cover) imports under the thin CI environment.
@@ -185,7 +187,7 @@ Implemented + validated on alanine (CPU): MM prep (minimize/equilibrate/release)
 methods (`string`, `umbrella`, `ts`) with per-step recording and TS extraction. umbrella PMF + TS
 extraction + committor (single pB and distribution) verified end to end.
 
-Backends validated on GPU (yayoi, solvated chorismate-mutase active site, ML region = PRE, charge -2):
+Backends validated on GPU (solvated chorismate-mutase active site, ML region = PRE, charge -2):
 **MACE-OMOL, UMA (uma-s-1p2) and ORB (orb_v3_conservative_omol) each run the full CM pipeline end to end**
 (MM prep -> umbrella PMF -> TS -> committor), with the ML-region charge confirmed reaching each model
 (energy at charge 0 vs -2 differs). The ML/MM bridge and the pure-`mm` mode were also exercised on the

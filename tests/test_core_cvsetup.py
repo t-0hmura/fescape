@@ -151,8 +151,8 @@ def test_within_excludes_solvent_water():
 
 def test_reject_virtual_sites_raises_on_extra_point():
     """The safety net: a virtual site brought into the ML region by an explicit selector (e.g. resname naming
-    an OPC water) is rejected — an MLIP has no such particle, so it would be silently dropped from the ML
-    fragment while its charge stays in the full MM (double-counted). No virtual site -> silent pass."""
+    an OPC water) is rejected — an MLIP has no such particle, so it cannot replace the complete region
+    Hamiltonian. No virtual site -> silent pass."""
     from fescout.cvsetup import _reject_virtual_sites
 
     class _R:
@@ -165,5 +165,4 @@ def test_reject_virtual_sites_raises_on_extra_point():
     withvs = good + [_MockAtom(2, "EPW", 0, wat)]               # atomic_number 0 = virtual site
     with pytest.raises(ValueError, match="virtual-site"):
         _reject_virtual_sites(_MockParm(withvs, []), [0, 1, 2])
-
 

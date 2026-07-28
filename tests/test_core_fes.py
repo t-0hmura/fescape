@@ -29,6 +29,9 @@ def test_umbrella_mbar_recovers_barrier():
     samples = fes.run_umbrella(engine, cvset, string, k=k, fes_kw=fes_kw, logger=lambda *_: None)
     out = fes.fes_mbar(samples, centers, k, cvset, fes_kw=fes_kw)
     F = out["F_s"]
+    assert out["overlap_matrix"].shape == (len(centers), len(centers))
+    assert out["adjacent_overlap"].shape == (len(centers) - 1,)
+    assert np.all(out["n_samples_uncorrelated"] <= out["n_samples_raw"])
     barrier_recovered = np.nanmax(F) - np.nanmin(F)
     assert barrier - 1.7 < barrier_recovered < barrier + 1.7, f"barrier={barrier_recovered}"
     # barrier should sit near the middle of the path (s ~ 0.5)
@@ -51,7 +54,7 @@ def test_1d_pmf_empty_sbins_no_keyerror():
     assert F.shape == out["s"].shape == out["dF_s"].shape
 
 
-def test_2d_fes_diagonal_path_no_keyerror():
+def test_2d_fes_diagonal_path_no_keyerror(tmp_path):
     """A 2-CV path populates only a diagonal band; the 2D FES must fill empty corner bins with NaN
     instead of raising pymbar's KeyError (regression for the 'returning 1D PMF only' degradation)."""
     rng = np.random.default_rng(0)
@@ -66,6 +69,19 @@ def test_2d_fes_diagonal_path_no_keyerror():
     assert Fz.shape == (40, 40)
     assert np.isnan(Fz).any() and np.isfinite(Fz).any()       # empty corners NaN, populated band finite
     assert np.nanmin(Fz) == pytest.approx(0.0, abs=1e-6)      # from-lowest reference
+    assert out["z_grid"].shape == (2, 40)
+
+    from fescout.analysis import save_results
+    save_results(tmp_path, centers, out)
+    with np.load(tmp_path / "fes.npz") as saved:
+        np.testing.assert_allclose(saved["z_grid"], out["z_grid"])
+
+
+def test_forward_barrier_uses_only_the_reactant_side_basin():
+    from fescout.analysis import forward_barrier
+
+    # The product is lower than the reactant: full range is 5, but the forward barrier is 5 - 2 = 3.
+    assert forward_barrier(np.array([2.0, 5.0, 0.0])) == pytest.approx(3.0)
 
 
 def test_path_cv_matches_index_form_for_equally_spaced_images():
@@ -176,3 +192,110 @@ def test_window_steps_never_overruns_and_honours_per_window_override():
     run_umbrella(engine, cvset, string, 10.0, logger=lambda *_: None, windows=[0],
                  fes_kw={"window_steps": 105, "window_equil_steps": 0, "record_stride": 0})
     assert sum(ran) == 105, f"ran {sum(ran)} steps for a 105-step window"
+
+
+def test_atomic_npz_failure_keeps_prior_target_and_cleans_temp(monkeypatch, tmp_path):
+    from fescout.fes import atomic_save_npz
+
+    target = tmp_path / "result.npz"
+    target.write_bytes(b"previous")
+
+    def fail_after_partial(path, **arrays):
+        path.write_bytes(b"partial")
+        raise OSError("simulated write failure")
+
+    monkeypatch.setattr(np, "savez", fail_after_partial)
+    with pytest.raises(OSError, match="simulated"):
+        atomic_save_npz(target, value=np.arange(3))
+
+    assert target.read_bytes() == b"previous"
+    assert list(tmp_path.glob(".*.tmp.npz")) == []
+
+
+def _acceptance_fixture():
+    cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
+    string = String(np.linspace(-1.0, 1.0, 5).reshape(-1, 1))
+    result = {
+        "s": np.linspace(0.0, 1.0, 9),
+        "F_s": np.array([0.0, 0.5, 1.5, 3.0, 4.0, 3.0, 1.5, 0.5, 0.0]),
+        "adjacent_overlap": np.full(4, 0.10),
+        "n_samples_uncorrelated": np.full(5, 100),
+    }
+    cfg = {"min_effective_samples": 50, "min_neighbor_overlap": 0.03,
+           "require_internal_maximum": True}
+    return cvset, string, result, cfg
+
+
+def test_fes_acceptance_passes_connected_internal_barrier():
+    from fescout.fe_core import _validate_fes_acceptance
+    cvset, string, result, cfg = _acceptance_fixture()
+    _validate_fes_acceptance(result, string, cvset, cfg, segment_bounds=[5], label="test")
+
+
+@pytest.mark.parametrize("defect, match", [
+    ("overlap", "neighbor overlap"),
+    ("effective", "effective samples"),
+    ("gap", "internal PMF bins"),
+    ("endpoint", "has not turned over"),
+])
+def test_fes_acceptance_rejects_scientific_support_defects(defect, match):
+    from fescout.fe_core import _validate_fes_acceptance
+    cvset, string, result, cfg = _acceptance_fixture()
+    if defect == "overlap":
+        result["adjacent_overlap"][2] = 0.001
+    elif defect == "effective":
+        result["n_samples_uncorrelated"][1] = 12
+    elif defect == "gap":
+        result["F_s"][4] = np.nan
+    else:
+        result["F_s"] = np.linspace(0.0, 4.0, 9)
+    with pytest.raises(RuntimeError, match=match):
+        _validate_fes_acceptance(
+            result, string, cvset, cfg, segment_bounds=[5], label="test")
+
+
+@pytest.mark.parametrize("missing, match", [
+    ("n_samples_uncorrelated", "effective-sample diagnostics"),
+    ("adjacent_overlap", "neighbor-overlap diagnostics"),
+])
+def test_fes_acceptance_fails_closed_when_diagnostics_are_missing(missing, match):
+    from fescout.fe_core import _validate_fes_acceptance
+    cvset, string, result, cfg = _acceptance_fixture()
+    result.pop(missing)
+    with pytest.raises(RuntimeError, match=match):
+        _validate_fes_acceptance(
+            result, string, cvset, cfg, segment_bounds=[5], label="test")
+
+
+def test_fes_acceptance_rejects_endpoint_tied_maximum():
+    from fescout.fe_core import _validate_fes_acceptance
+    cvset, string, result, cfg = _acceptance_fixture()
+    result["F_s"] = np.array([0.0, 0.5, 1.5, 3.0, 4.0, 4.0, 4.0, 4.0, 4.0])
+    with pytest.raises(RuntimeError, match="has not turned over"):
+        _validate_fes_acceptance(
+            result, string, cvset, cfg, segment_bounds=[5], label="test")
+
+
+def test_finalize_rejects_before_writing_fes_artifacts(monkeypatch, tmp_path):
+    from fescout.fe_core import finalize_fes
+    cvset, string, result, acceptance = _acceptance_fixture()
+    result["adjacent_overlap"][1] = 0.0
+    monkeypatch.setattr("fescout.fes.fes_mbar", lambda *args, **kwargs: result)
+    cfg = {"fes": {"window_force": 20.0, "estimator": "mbar", **acceptance},
+           "topology": "unused.parm7"}
+    # A rejected rerun must invalidate prior publications, not merely avoid writing replacements.
+    for name in ("fes.npz", "string_final.npy", "pmf.png", "fes_2d.png", "ts.rst7", "ts_meta.json"):
+        (tmp_path / name).write_text("stale")
+
+    with pytest.raises(RuntimeError, match="MBAR acceptance failed"):
+        finalize_fes(
+            cfg, tmp_path, cvset, string,
+            samples=[np.zeros((10, 1)) for _ in range(5)], rec_summary=None,
+            segment_bounds=[5], logger=lambda *_: None)
+
+    assert not (tmp_path / "fes.npz").exists()
+    assert not (tmp_path / "string_final.npy").exists()
+    assert not (tmp_path / "pmf.png").exists()
+    assert not (tmp_path / "fes_2d.png").exists()
+    assert not (tmp_path / "ts.rst7").exists()
+    assert not (tmp_path / "ts_meta.json").exists()

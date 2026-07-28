@@ -148,9 +148,8 @@ def _resname_atoms(parm, names) -> List[int]:
 def _within_atoms(parm, center_idx, radius: float) -> List[int]:
     """Whole residues having ANY atom within ``radius`` Å of ANY center atom (the center residues, at
     distance 0, are always included). Solvent-water residues swept in by the radius are NOT added: an MLIP
-    cannot represent a water virtual site (OPC EPW), and splitting the water (real atoms in the ML fragment,
-    the EPW left in the full MM) breaks the ONIOM subtraction (the EPW electrostatics get double-counted).
-    Bulk pocket waters belong at MM level in ``E_MM^full``; a specific catalytic water must be named
+    cannot represent a water virtual site (OPC EPW), so the ML model cannot replace all interactions assigned
+    to that region. Bulk pocket waters belong in the periodic MM residual; a specific catalytic water must be named
     explicitly (index list / resname), not swept in by radius."""
     from scipy.spatial import cKDTree
     from .resdata import WATER
@@ -168,7 +167,7 @@ def _within_atoms(parm, center_idx, radius: float) -> List[int]:
         warnings.warn(
             f"ml_region {{within: {radius}}}: {len(water_res)} solvent water residue(s) within {radius} Å were "
             f"NOT added to the ML region — an MLIP cannot carry a water virtual site (e.g. OPC EPW), and pocket "
-            f"waters stay at MM level in E_MM^full. Name a catalytic water explicitly if the reaction needs one.",
+            f"waters stay in the periodic MM residual. Name a catalytic water explicitly if the reaction needs one.",
             stacklevel=2)
         sel_res -= water_res
     return [a.idx for res in parm.residues if res.idx in sel_res for a in res.atoms]
@@ -176,16 +175,16 @@ def _within_atoms(parm, center_idx, radius: float) -> List[int]:
 
 def _reject_virtual_sites(parm, atoms) -> None:
     """An MLIP has no virtual-site (extra-point) particle, so a virtual site cannot be in the ML region: it
-    is dropped from the ML fragment (element is None) yet its charge stays in the full MM, so its electrostatics
-    are double-counted (ONIOM) / mis-carved (qmmm). Solvent water is auto-excluded upstream ({within}); this is
-    the safety net for a virtual site brought in explicitly (e.g. resname naming an OPC water)."""
+    would be absent from the high-level model while the MM partition still contains a parameterized particle,
+    so the replacement Hamiltonian would omit or misassign its interactions. Solvent water is auto-excluded
+    upstream ({within}); this is the safety net for a virtual site brought in explicitly."""
     bad = [i for i in atoms if parm.atoms[i].atomic_number == 0]
     if bad:
         res = sorted({f"{parm.atoms[i].residue.name}{parm.atoms[i].residue.idx + 1}" for i in bad})
         raise ValueError(
             f"ml_region contains {len(bad)} virtual-site particle(s) in residue(s) {res}: an MLIP has no such "
-            f"particle, so it cannot be in the ML region (it is dropped from the ML fragment while its charge "
-            f"stays in the full MM — double-counted). Exclude the residue(s); solvent water is auto-excluded by "
+            f"particle, so the high-level model cannot replace all interactions assigned to that region. "
+            f"Exclude the residue(s); solvent water is auto-excluded by "
             f"the {{within}} selector, so name only virtual-site-free species (or real-atom indices)."
         )
 

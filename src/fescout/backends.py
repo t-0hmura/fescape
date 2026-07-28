@@ -2,8 +2,9 @@
 
 Mirrors pdb2reaction's backend registry (fescout and pdb2reaction are independent repos; this duplication
 is intentional). fescout runs the ML potential inside a periodic OpenMM box through its own per-step
-``openmm.PythonForce`` (fescout.mlmm.build_ml_force) — it wraps any ASE calculator, sets the ML-region
-positions and cell, calls ``get_potential_energy`` / ``get_forces`` and converts the units. So each backend
+``openmm.PythonForce`` (fescout.mlmm.build_ml_force) — it wraps any ASE calculator, sets the capped
+ML-region positions as an isolated model cluster, calls ``get_potential_energy`` / ``get_forces``, and
+converts the units. The periodic MM residual, not the ML model, owns cell/image interactions. So each backend
 only needs to provide **energy + forces**; the Hessian / pysisyphus / freeze-atom machinery of the p2r
 backends is a TS-path concern and is dropped here.
 
@@ -117,12 +118,20 @@ def validate_engine(engine_cfg: Dict[str, Any]) -> None:
     m = engine_cfg.get("method", "oniom")
     if m not in ("oniom", "qmmm"):
         raise ValueError(f"unknown engine.method {m!r}; use 'oniom' (subtractive, default) or 'qmmm' (additive)")
+    embedding = str(engine_cfg.get("embedding", "mechanical")).lower()
+    if embedding != "mechanical":
+        raise ValueError(f"engine.embedding must be 'mechanical', got {embedding!r}")
+    compile_mlip = engine_cfg.get("mlip_compile", False)
+    if not isinstance(compile_mlip, bool):
+        raise ValueError(f"engine.mlip_compile must be true or false, got {compile_mlip!r}")
+    if resolve_mlip(engine_cfg.get("mlip", "uma")) == "mm" and compile_mlip:
+        raise ValueError("engine.mlip_compile=true is invalid for engine.mlip='mm' (there is no MLIP)")
 
 
 # --- ASE calculator factory (heavy imports local) ----------------------------------------------
 
 def build_ase_calculator(mlip: str, *, model: Optional[str] = None, precision: str = "auto",
-                         device: str = "auto", task: str = "omol"):
+                         device: str = "auto", task: str = "omol", mlip_compile: bool = False):
     """Return an energy+forces ASE calculator for the ML backend.
 
     Charge / spin are NOT passed here: fescout's ML PythonForce (fescout.mlmm.build_ml_force) writes them
@@ -136,11 +145,11 @@ def build_ase_calculator(mlip: str, *, model: Optional[str] = None, precision: s
     mdl = resolve_model(m, model)
     assert mdl is not None  # resolve_model only returns None for 'mm', excluded above
     if m == "mace":
-        return _build_mace(mdl, prec, device)
+        return _build_mace(mdl, prec, device, mlip_compile)
     if m == "uma":
-        return _build_uma(mdl, prec, device, task)
+        return _build_uma(mdl, prec, device, task, mlip_compile)
     if m == "orb":
-        return _build_orb(mdl, prec, device)
+        return _build_orb(mdl, prec, device, mlip_compile)
     raise ValueError(f"unknown mlip {mlip!r}")  # pragma: no cover
 
 
@@ -193,7 +202,7 @@ def _mace_off_size_or_none(spec_l: str):
     return None
 
 
-def _build_mace(model: str, precision: str, device: str):
+def _build_mace(model: str, precision: str, device: str, mlip_compile: bool = False):
     """MACE via mace.calculators: MACE-OMOL (default) / MACE-OFF / MACE-MP / local .model or URL."""
     import os
     default_dtype = "float64" if precision == "fp64" else "float32"
@@ -207,12 +216,13 @@ def _build_mace(model: str, precision: str, device: str):
 
     spec = str(model).strip()
     spec_l = spec.lower()
+    compile_kw = {"compile_mode": "default"} if mlip_compile else {}
 
     # Local file / URL FIRST — a local checkpoint may be named 'off-...'/'mace-off...'; it must load as a
     # file, not be shadowed by the MACE-OFF alias guard below.
     if os.path.exists(spec) or spec.startswith(("http://", "https://")):
         from mace.calculators.mace import MACECalculator
-        return MACECalculator(model_paths=spec, device=dev, default_dtype=default_dtype)
+        return MACECalculator(model_paths=spec, device=dev, default_dtype=default_dtype, **compile_kw)
 
     # MACE-OMOL (OMol25; charge/spin conditioned) — the default. "MACE-OMOL-0" -> the extra_large checkpoint.
     if spec_l.startswith("omol:") or spec_l in (
@@ -221,26 +231,26 @@ def _build_mace(model: str, precision: str, device: str):
         alias = spec.split(":", 1)[1].strip().lower() if spec_l.startswith("omol:") else ""
         if alias in ("", "mace-omol-0", "mace_omol_0", "maceomol0"):
             alias = "extra_large"
-        return mace_omol(model=alias, device=dev, default_dtype=default_dtype)
+        return mace_omol(model=alias, device=dev, default_dtype=default_dtype, **compile_kw)
 
     # MACE-OFF (neutral organic) — 'off:<size>' or an explicit alias ending in a size ('off-small',
     # 'mace-off23-large', ...). A non-size 'off-'/'mace-off' spec is NOT treated as MACE-OFF.
     off_size = _mace_off_size_or_none(spec_l)
     if off_size is not None:
-        return mace_off(model=off_size, device=dev, default_dtype=default_dtype)
+        return mace_off(model=off_size, device=dev, default_dtype=default_dtype, **compile_kw)
 
     # MACE-MP (materials) — "mp:medium" or a bare alias like "medium".
     if spec_l.startswith("mp:"):
         alias = spec.split(":", 1)[1].strip() or None
-        return mace_mp(model=alias, device=dev, default_dtype=default_dtype)
+        return mace_mp(model=alias, device=dev, default_dtype=default_dtype, **compile_kw)
 
     # Fall back to MACE-MP alias resolution (e.g. "medium-omat-0"); raises inside mace_mp if unknown.
-    return mace_mp(model=spec, device=dev, default_dtype=default_dtype)
+    return mace_mp(model=spec, device=dev, default_dtype=default_dtype, **compile_kw)
 
 
 # UMA (fairchem) ----------------------------------------------------------------------------------
 
-def _build_uma(model: str, precision: str, device: str, task: str):
+def _build_uma(model: str, precision: str, device: str, task: str, mlip_compile: bool = False):
     """UMA via fairchem FAIRChemCalculator (an ASE calculator). fp64 uses InferenceSettings(float64)."""
     try:
         from fairchem.core import pretrained_mlip, FAIRChemCalculator
@@ -252,17 +262,20 @@ def _build_uma(model: str, precision: str, device: str, task: str):
 
     dev = _resolve_device(device)
     kwargs: Dict[str, Any] = {"device": dev}
-    if precision == "fp64":
+    if precision == "fp64" or mlip_compile:
         # Raise (never silently downgrade) if fp64 base inference is unavailable — a silent fp32 run under a
         # requested fp64 is exactly the precision lie the unified flag exists to prevent.
         try:
             from fairchem.core.units.mlip_unit.api.inference import InferenceSettings
         except Exception as exc:  # pragma: no cover
             raise ImportError(
-                "UMA precision fp64 needs fairchem-core's InferenceSettings (>=2.0); upgrade fairchem-core "
-                "or set engine.precision fp32. Missing: " + str(exc)
+                "UMA precision/compilation needs fairchem-core's InferenceSettings (>=2.0); upgrade "
+                "fairchem-core or disable engine.mlip_compile. Missing: " + str(exc)
             ) from exc
-        kwargs["inference_settings"] = InferenceSettings(base_precision_dtype="float64")
+        settings: Dict[str, Any] = {"compile": mlip_compile}
+        if precision == "fp64":
+            settings["base_precision_dtype"] = "float64"
+        kwargs["inference_settings"] = InferenceSettings(**settings)
     predictor = pretrained_mlip.get_predict_unit(str(model), **kwargs)
     return FAIRChemCalculator(predictor, task_name=str(task))
 
@@ -299,7 +312,7 @@ def _resolve_orb_loader(orb_pretrained, model_name: str):
     raise ValueError(f"unknown Orb model {model_name!r}")
 
 
-def _build_orb(model: str, precision: str, device: str):
+def _build_orb(model: str, precision: str, device: str, mlip_compile: bool = False):
     """ORB via orb-models: load a conservative Orb model and return its ASE calculator (energy+forces)."""
     try:
         from orb_models.forcefield import pretrained as orb_pretrained
@@ -316,23 +329,15 @@ def _build_orb(model: str, precision: str, device: str):
         )
     loader = _resolve_orb_loader(orb_pretrained, str(model))
 
-    # precision is never dropped (a discarded precision= would be a silent numeric change); only the
-    # optional `compile` kwarg is probed-and-dropped for older orb-models.
-    model_obj = adapter = None
-    last_exc = None
-    for kw in ({"device": dev, "precision": prec, "compile": False}, {"device": dev, "precision": prec}):
-        try:
-            out = loader(**kw)
-            if isinstance(out, tuple) and len(out) >= 2:
-                model_obj, adapter = out[0], out[1]
-            else:
-                model_obj, adapter = out, None
-            break
-        except Exception as exc:  # pragma: no cover
-            last_exc = exc
-            continue
-    if model_obj is None:
-        raise ImportError(f"failed to load Orb model {model!r}: {last_exc}")
+    # Never discard a requested compile flag: a compile failure must be visible to the benchmark/run.
+    try:
+        out = loader(device=dev, precision=prec, compile=mlip_compile)
+    except Exception as exc:  # pragma: no cover
+        raise ImportError(f"failed to load Orb model {model!r}: {exc}") from exc
+    if isinstance(out, tuple) and len(out) >= 2:
+        model_obj, adapter = out[0], out[1]
+    else:
+        model_obj, adapter = out, None
 
     def _try(cls):
         combos = []
@@ -356,23 +361,3 @@ def _build_orb(model: str, precision: str, device: str):
         if calc is not None:
             return calc
     raise ImportError("failed to build ORBCalculator from orb-models")  # pragma: no cover
-
-
-def receptive_field_ang(calc, mlip: str):
-    """The MLIP's RECEPTIVE FIELD in Angstrom: the distance beyond which the model provably returns zero
-    interaction between two atoms. For a message-passing MLIP that is ``r_max x n_layers`` (MACE-OMOL:
-    6.0 A x 3 = 18 A).
-
-    ``carve_mm_system`` uses it to exclude from MM only the ML-ML pairs the model actually supplies —
-    excluding a pair beyond this range would delete an interaction NEITHER side computes. Returns ``None``
-    when the value cannot be read from the calculator, in which case the caller must fall back to excluding
-    every ML-ML pair (correct only for a region smaller than the receptive field)."""
-    try:
-        if resolve_mlip(mlip) == "mace":
-            model = (getattr(calc, "models", None) or [None])[0] or getattr(calc, "model", None)
-            r_max = float(getattr(model, "r_max"))
-            layers = len(getattr(model, "interactions"))
-            return r_max * max(1, layers)
-    except Exception:
-        return None
-    return None

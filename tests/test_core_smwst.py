@@ -6,7 +6,7 @@ stays connected and ordered."""
 import numpy as np
 
 from fescout.cv import CollectiveVariable, CVSet
-from fescout.engines.mock import MockEngine, curved_channel
+from fescout.engines.mock import MockEngine, curved_channel, double_well
 from fescout.string import String
 from fescout.smwst import SMwSTRunner
 
@@ -31,6 +31,89 @@ def test_initialize_wraps_divergence_with_clear_error(monkeypatch):
     monkeypatch.setattr(engine, "run", boom)
     with pytest.raises(RuntimeError, match="diverged during the chained"):
         runner.initialize(np.array([-1.0, 0.0]))
+
+
+def test_initialize_applies_configured_minimize_steps_to_every_image(monkeypatch):
+    cvset = _cvset()
+    engine = MockEngine(cvset, z0=np.array([-1.0, 0.0]))
+    string = String.linear(np.array([-1.0, 0.0]), np.array([1.0, 0.0]), 4)
+    runner = SMwSTRunner(
+        engine, cvset, string, k=10.0,
+        swarm_kw={"equil_steps": 0, "minimize_steps": 1234, "initialize_method": "minimize"},
+    )
+    calls = []
+    monkeypatch.setattr(engine, "minimize", lambda steps=0: calls.append(steps))
+
+    runner.initialize(np.array([-1.0, 0.0]))
+
+    assert calls == [1234] * (string.n_images + 1)
+
+
+def test_steered_initialization_minimizes_only_the_start(monkeypatch):
+    cvset = _cvset()
+    engine = MockEngine(cvset, z0=np.array([-1.0, 0.0]))
+    string = String.linear(np.array([-1.0, 0.0]), np.array([1.0, 0.0]), 4)
+    runner = SMwSTRunner(
+        engine, cvset, string, k=20.0,
+        swarm_kw={"equil_steps": 0, "minimize_steps": 1234, "initialize_method": "steered_md",
+                  "steer_steps": 20, "steer_stages": 4},
+    )
+    calls = []
+    monkeypatch.setattr(engine, "minimize", lambda steps=0: calls.append(steps))
+
+    runner.initialize(np.array([-1.0, 0.0]))
+
+    assert calls == [1234]
+    assert runner.image_cvs.shape == string.images.shape
+
+
+def test_seed_placement_gate_detects_a_basin_collapsed_barrier_image(tmp_path):
+    from fescout.stages.umbrella import _validate_seed_placement
+
+    cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
+    centers = np.linspace(-1.0, 1.0, 5).reshape(-1, 1)
+    # The nominal barrier image at 0 duplicated the reactant-side neighbor at -0.5.
+    achieved = centers.copy()
+    achieved[2, 0] = -0.5
+
+    diag = _validate_seed_placement(
+        cvset, centers, achieved, 0.5, tmp_path, logger=lambda *_: None)
+
+    assert diag["accepted"].tolist() == [True, True, False, True, True]
+    assert diag["error_norm"][2] == pytest.approx(0.5)
+    assert diag["max_error"][2] == pytest.approx(0.25)
+    with np.load(tmp_path / "seed_diagnostics.npz") as saved:
+        assert not bool(saved["accepted"][2])
+
+
+def test_steered_initialization_improves_double_well_barrier_seed():
+    cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
+    string = String(np.linspace(-1.0, 1.0, 9).reshape(-1, 1))
+
+    legacy_engine = MockEngine(
+        cvset, potential=double_well(barrier=6.0), D=0.0, z0=np.array([-1.0]))
+    legacy = SMwSTRunner(
+        legacy_engine, cvset, string.copy(), k=20.0,
+        swarm_kw={"equil_steps": 0, "minimize_steps": 2000, "initialize_method": "minimize"},
+        logger=lambda *_: None,
+    )
+    legacy.initialize(np.array([-1.0]))
+
+    steered_engine = MockEngine(
+        cvset, potential=double_well(barrier=6.0), D=0.2, dt=1e-3, z0=np.array([-1.0]))
+    steered = SMwSTRunner(
+        steered_engine, cvset, string.copy(), k=80.0,
+        swarm_kw={"equil_steps": 500, "minimize_steps": 2000, "initialize_method": "steered_md",
+                  "steer_steps": 1000, "steer_stages": 20},
+        smwst_kw={"seed": 7}, logger=lambda *_: None,
+    )
+    steered.initialize(np.array([-1.0]))
+
+    mid = string.n_images // 2
+    legacy_error = abs(float(legacy.image_cvs[mid, 0] - string.images[mid, 0]))
+    steered_error = abs(float(steered.image_cvs[mid, 0] - string.images[mid, 0]))
+    assert legacy_error > 0.25
+    assert steered_error < 0.125
 
 
 def test_single_cv_string_optimization_is_rejected():

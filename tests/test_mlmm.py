@@ -5,7 +5,12 @@ These need no OpenMM / ASE / ML stack: ``find_boundary_bonds`` runs on a duck-ty
 validate the link-H redistribution live in tests/test_backend_smoke.py (they need ASE / a real MLIP)."""
 import pytest
 
-from fescout.mlmm import find_boundary_bonds, _validate_charge_spin
+from fescout.mlmm import (
+    find_boundary_bonds,
+    _require_finite_component,
+    _require_openmm_force_range,
+    _validate_charge_spin,
+)
 
 
 class _Atom:
@@ -75,6 +80,33 @@ def test_validate_charge_spin_multiplicity_exceeding_electrons():
         _validate_charge_spin([1], charge=0, multiplicity=4)
 
 
+def test_require_finite_component_names_the_first_bad_component():
+    import numpy as np
+
+    _require_finite_component("E_ML forces", np.zeros((2, 3)), evaluation=4)
+    with pytest.raises(FloatingPointError, match=r"evaluation 5: E_MM_model forces.*\[1, 2\]"):
+        bad = np.zeros((2, 3))
+        bad[1, 2] = np.nan
+        _require_finite_component("E_MM_model forces", bad, evaluation=5)
+
+
+def test_require_openmm_force_range_names_global_particle_and_axis():
+    import numpy as np
+
+    safe = np.zeros((2, 3))
+    safe[1, 2] = float(2**31) - 1.0
+    _require_openmm_force_range(
+        "E_MM_model forces", safe, evaluation=8, particle_indices=np.array([17, 4413]))
+    unsafe = safe.copy()
+    unsafe[1, 1] = float(2**31)
+    with pytest.raises(
+            FloatingPointError,
+            match=r"evaluation 9: E_MM_model forces.*particle=4413, axis=y.*atom=GPP284/H7.*singular/overlap"):
+        _require_openmm_force_range(
+            "E_MM_model forces", unsafe, evaluation=9, particle_indices=np.array([17, 4413]),
+            particle_labels={4413: "GPP284/H7"})
+
+
 def test_g_factor_scaled_placement():
     pytest.importorskip("ase")   # covalent radii table; not installed in the thin CI env
     from fescout.mlmm import _g_factor
@@ -111,10 +143,12 @@ def test_carve_mm_system_removes_ml_internal_keeps_boundary():
     assert (0, 1) in exc                        # ML-ML nonbonded excluded (supplied by the ML potential)
 
 
-def test_carve_ml_cutoff_keeps_beyond_receptive_field_pairs():
-    """A ML-ML pair farther apart than the MLIP receptive field is NOT excluded from MM — the model returns
-    zero there, so MM must keep it or the interaction vanishes from BOTH sides."""
-    import numpy as np
+def test_carve_excludes_all_ml_pairs_independent_of_starting_geometry():
+    """The ML/MM partition is topological, not selected once from the initial pair distances.
+
+    A geometry-dependent pair set would change meaning as atoms move during MD: initially-near pairs that
+    separate would lose their interaction, while initially-far pairs that approach would be double counted.
+    """
     mm = pytest.importorskip("openmm")
     from fescout.mlmm import carve_mm_system
     system = mm.System()
@@ -124,17 +158,32 @@ def test_carve_ml_cutoff_keeps_beyond_receptive_field_pairs():
     for _ in range(3):
         nb.addParticle(0.1, 0.3, 0.5)
     system.addForce(nb)
-    pos = np.array([[0, 0, 0], [3.0, 0, 0], [25.0, 0, 0]])   # d(0,1)=3<18; d(0,2)=25, d(1,2)=22 both >18
-    carved = carve_mm_system(system, [0, 1, 2], ml_cutoff=18.0, positions_ang=pos)
+    carved = carve_mm_system(system, [0, 1, 2])
     nbf = next(f for f in carved.getForces() if isinstance(f, mm.NonbondedForce))
     exc = {tuple(sorted(nbf.getExceptionParameters(k)[:2])) for k in range(nbf.getNumExceptions())}
-    assert (0, 1) in exc            # within the receptive field -> excluded (the ML potential supplies it)
-    assert (0, 2) not in exc and (1, 2) not in exc   # beyond it -> left to MM (would otherwise vanish)
-    # ml_cutoff=None reproduces the openmm-ml behaviour (every ML-ML pair excluded)
-    carved_all = carve_mm_system(system, [0, 1, 2])
-    nbf2 = next(f for f in carved_all.getForces() if isinstance(f, mm.NonbondedForce))
-    exc_all = {tuple(sorted(nbf2.getExceptionParameters(k)[:2])) for k in range(nbf2.getNumExceptions())}
-    assert {(0, 1), (0, 2), (1, 2)} <= exc_all
+    assert {(0, 1), (0, 2), (1, 2)} <= exc
+
+
+def test_carve_preserves_existing_exception_periodic_policy():
+    """Adding ML exclusions must not change how unrelated MM 1-4 exceptions cross the box."""
+    mm = pytest.importorskip("openmm")
+    from fescout.mlmm import carve_mm_system
+
+    system = mm.System()
+    for _ in range(3):
+        system.addParticle(12.0)
+    system.setDefaultPeriodicBoxVectors(
+        mm.Vec3(3.0, 0.0, 0.0), mm.Vec3(0.0, 3.0, 0.0), mm.Vec3(0.0, 0.0, 3.0))
+    nb = mm.NonbondedForce()
+    nb.setNonbondedMethod(mm.NonbondedForce.PME)
+    nb.setCutoffDistance(1.0)
+    for _ in range(3):
+        nb.addParticle(0.1, 0.3, 0.5)
+    system.addForce(nb)
+
+    carved = carve_mm_system(system, [0, 1])
+    nbf = next(f for f in carved.getForces() if isinstance(f, mm.NonbondedForce))
+    assert not nbf.getExceptionsUsePeriodicBoundaryConditions()
 
 
 def test_link_h_force_redistribution_fd_with_stub_calc():
@@ -167,7 +216,9 @@ def test_link_h_force_redistribution_fd_with_stub_calc():
     system = mm.System()
     for _ in range(8):
         system.addParticle(12.0)
-    system.addForce(build_ml_force(top, ML, LennardJones(), charge=0, spin=1))
+    diagnostics = {}
+    system.addForce(build_ml_force(
+        top, ML, LennardJones(), charge=0, spin=1, diagnostics=diagnostics))
     ctx = mm.Context(system, mm.VerletIntegrator(1 * unit.femtoseconds),
                      mm.Platform.getPlatformByName("CPU"))
 
@@ -178,6 +229,9 @@ def test_link_h_force_redistribution_fd_with_stub_calc():
                 np.array(st.getForces(asNumpy=True).value_in_unit(unit.kilojoule_per_mole / unit.nanometer)))
 
     _, f0 = ef(pos)
+    assert diagnostics["mode"] == "symbolic"
+    assert diagnostics["f_ml_kjmol_nm"].shape == (len(ML) + 1, 3)  # one link-H
+    assert diagnostics["correction_forces_kjmol_nm"].shape == (8, 3)
     assert np.abs(f0.sum(axis=0)).max() < 1e-4 * (np.abs(f0).max() + 1.0)   # net force conserved
     d = 1e-4
     for ai in (0, 1):   # C1 (ML frontier) + C2 (MM frontier, force is purely the link-H redistribution)
@@ -235,11 +289,11 @@ def _ethane_oniom_fixture(tmp_path):
 
 
 def test_oniom_energy_is_ml_minus_mm_model(tmp_path):
-    """DEFINITION test for ``--method oniom``: the force's energy is E_ML^model - E_MM^model, which is what
-    distinguishes subtractive ONIOM from the additive qmmm engine (which would report E_ML^model alone). We
-    get E_ML^model from the project's own additive force (build_ml_force) and E_MM^model from the model MM
-    context on the sliced prmtop, and assert the ONIOM energy equals their difference — and that the -E_MM^model
-    term is not negligible, so a regression to additive coupling would fail here, not just an FD check."""
+    """The literal Reference oracle is exactly E_ML^model - E_MM^model.
+
+    Production ``method: oniom`` cancels this model-MM term while constructing the residual System; this
+    component test keeps the unsimplified expression independently defined for the equivalence tests below.
+    """
     mm = pytest.importorskip("openmm")
     app = pytest.importorskip("openmm.app")
     pytest.importorskip("ase")
@@ -279,10 +333,111 @@ def test_oniom_energy_is_ml_minus_mm_model(tmp_path):
     assert abs(e_oniom - e_ml) > 1.0                    # so additive coupling (no -E_MM^model) would differ
 
 
+@pytest.mark.parametrize("periodic", [False, True], ids=["NoCutoff", "PME"])
+def test_symbolic_oniom_matches_literal_reference_energy_and_forces(tmp_path, periodic):
+    """Cancel model-MM terms before Context creation without changing the literal ONIOM Hamiltonian.
+
+    The PME case is the important periodic-image check: zero ML-ML primary-image exceptions must leave exactly
+    the full-real minus vacuum-model residual, including ML periodic-image electrostatics at MM level.
+    """
+    mm = pytest.importorskip("openmm")
+    app = pytest.importorskip("openmm.app")
+    pytest.importorskip("ase")
+    pmd = pytest.importorskip("parmed")
+    import numpy as np
+    from ase.calculators.lj import LennardJones
+    from openmm import unit
+    from fescout.mlmm import build_ml_force, build_oniom_force, carve_mm_system, mm_app_nocutoff
+
+    top, pos, prm = _ethane_oniom_fixture(tmp_path)
+    ML = [0, 2, 3, 4]
+    if periodic:
+        structure = pmd.load_file(prm)
+        structure.box = [30.0, 30.0, 30.0, 90.0, 90.0, 90.0]
+        prm = str(tmp_path / "eth_pme.parm7")
+        structure.save(prm, overwrite=True)
+        top.setPeriodicBoxVectors((
+            mm.Vec3(3.0, 0.0, 0.0), mm.Vec3(0.0, 3.0, 0.0), mm.Vec3(0.0, 0.0, 3.0)
+        ) * unit.nanometer)
+
+    def full_mm_system():
+        structure = pmd.load_file(prm)
+        if periodic:
+            return structure.createSystem(
+                nonbondedMethod=app.PME, nonbondedCutoff=1.0 * unit.nanometer,
+                ewaldErrorTolerance=1e-7, constraints=None, rigidWater=False)
+        return structure.createSystem(
+            nonbondedMethod=mm_app_nocutoff(), constraints=None, rigidWater=False)
+
+    # Unsimplified oracle: MM(real) + ML(model) - MM(model).
+    literal = full_mm_system()
+    literal.addForce(build_oniom_force(top, ML, LennardJones(), prm, charge=0, spin=1))
+    # Production form: [MM(real) - MM(model)] constructed symbolically, then ML(model) added once.
+    symbolic = carve_mm_system(full_mm_system(), ML)
+    symbolic.addForce(build_ml_force(top, ML, LennardJones(), charge=0, spin=1))
+
+    def energy_forces(system):
+        context = mm.Context(
+            system, mm.VerletIntegrator(1.0 * unit.femtoseconds),
+            mm.Platform.getPlatformByName("Reference"))
+        context.setPositions(pos * 0.1)
+        state = context.getState(getEnergy=True, getForces=True)
+        return (
+            state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole),
+            np.asarray(state.getForces(asNumpy=True).value_in_unit(
+                unit.kilojoule_per_mole / unit.nanometer)),
+        )
+
+    e_literal, f_literal = energy_forces(literal)
+    e_symbolic, f_symbolic = energy_forces(symbolic)
+    assert e_symbolic == pytest.approx(e_literal, rel=0.0, abs=1e-9)
+    np.testing.assert_allclose(f_symbolic, f_literal, rtol=0.0, atol=1e-8)
+
+
+def test_oniom_high_model_stays_vacuum_when_real_system_is_periodic(tmp_path):
+    mm = pytest.importorskip("openmm")
+    pytest.importorskip("openmm.app")
+    pytest.importorskip("ase")
+    pytest.importorskip("parmed")
+    import numpy as np
+    from ase.calculators.calculator import Calculator, all_changes
+    from openmm import unit
+    from fescout.mlmm import build_oniom_force
+
+    class RecordingCalculator(Calculator):
+        implemented_properties = ["energy", "forces"]
+
+        def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+            super().calculate(atoms, properties, system_changes)
+            seen.append((np.asarray(atoms.pbc, bool).copy(), np.asarray(atoms.cell, float).copy()))
+            self.results = {"energy": 0.0, "forces": np.zeros((len(atoms), 3))}
+
+    top, pos, prm = _ethane_oniom_fixture(tmp_path)
+    top.setPeriodicBoxVectors((
+        mm.Vec3(3, 0, 0), mm.Vec3(0, 3, 0), mm.Vec3(0, 0, 3)) * unit.nanometer)
+    seen = []
+    correction = build_oniom_force(top, [0, 2, 3, 4], RecordingCalculator(), prm, charge=0, spin=1)
+    assert not correction.usesPeriodicBoundaryConditions()
+    system = mm.System()
+    for _ in range(8):
+        system.addParticle(12.0)
+    system.addForce(correction)
+    context = mm.Context(
+        system, mm.VerletIntegrator(1 * unit.femtoseconds),
+        mm.Platform.getPlatformByName("Reference"))
+    context.setPeriodicBoxVectors(
+        mm.Vec3(3, 0, 0), mm.Vec3(0, 3, 0), mm.Vec3(0, 0, 3))
+    context.setPositions(pos * 0.1)
+    context.getState(getEnergy=True, getForces=True)
+
+    assert seen and not seen[-1][0].any()
+    assert np.allclose(seen[-1][1], 0.0)
+
+
 def test_oniom_force_matches_finite_difference(tmp_path):
     """ONIOM forces (including the link-H redistribution on the ML side only) are the exact gradient of the
-    E_ML^model - E_MM^model energy. Mirrors the additive build_ml_force FD test; also exercises the shipped
-    model-MM platform choice (_first_platform -> CPU), which must not degrade the double-precision result."""
+    E_ML^model - E_MM^model energy. Mirrors the additive build_ml_force FD test and exercises the literal
+    all-Reference oracle used to validate production symbolic cancellation."""
     mm = pytest.importorskip("openmm")
     pytest.importorskip("openmm.app")
     pytest.importorskip("ase")
@@ -297,7 +452,11 @@ def test_oniom_force_matches_finite_difference(tmp_path):
     system = mm.System()
     for _ in range(8):
         system.addParticle(12.0)
-    system.addForce(build_oniom_force(top, ML, LennardJones(), prm, charge=0, spin=1))
+    correction = build_oniom_force(top, ML, LennardJones(), prm, charge=0, spin=1)
+    assert correction.getForceGroup() == 31
+    assert correction.getName() == "FEScout ONIOM correction"
+    assert not correction.usesPeriodicBoundaryConditions()
+    system.addForce(correction)
     ctx = mm.Context(system, mm.VerletIntegrator(1 * unit.femtoseconds),
                      mm.Platform.getPlatformByName("Reference"))
 

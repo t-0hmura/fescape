@@ -13,13 +13,14 @@ and kcal/mol force constants.
 """
 from __future__ import annotations
 
+import json
 import warnings
 from pathlib import Path
 from typing import List, Optional, Sequence
 
 import numpy as np
 
-from ..backends import build_ase_calculator, resolve_md_precision, resolve_mlip
+from ..backends import build_ase_calculator, resolve_md_precision, resolve_mlip, validate_engine
 from ..cv import CVSet
 from ..engine_defaults import ENGINE_KW, merged
 from .base import MDEngine
@@ -66,6 +67,7 @@ class OpenMMEngine(MDEngine):
         self.coords_path = coords
         self.ml_atoms = [int(a) for a in ml_atoms]
         self.cfg = merged(ENGINE_KW, engine_kw)
+        validate_engine(self.cfg)
         self._built = False
         self.context = None
         self.integrator = None
@@ -73,6 +75,46 @@ class OpenMMEngine(MDEngine):
         self.topology = None  # set in build(); the recorder's DCD writer needs it
         self.platform_name: Optional[str] = None
         self._restraint_names: List[tuple] = []
+        self._force_debug = None
+        self._oniom_diagnostics = None
+        self._last_force_snapshot = None
+        self._debug_atoms = None
+        self._constraint_debug_cache = None
+        self._integrator_seed = None
+
+    def set_integrator_seed(self, seed: int) -> None:
+        """Set the Langevin random-force seed before Context creation (diagnostic/reproducibility use)."""
+        if self._built:
+            raise RuntimeError("set_integrator_seed() must be called before build()")
+        seed = int(seed)
+        if seed <= 0:
+            raise ValueError("integrator seed must be a positive integer (OpenMM seed 0 is nondeterministic)")
+        self._integrator_seed = seed
+
+    def enable_force_debug(self, output_dir, interval: int = 1, top_n: int = 8) -> None:
+        """Enable expensive step-resolved force diagnostics for a short reproduction run.
+
+        This must be called before :meth:`build`, because the ML callback then retains its capped-model
+        positions, raw ML forces, and real-atom redistributed forces. The OpenMM force-group capture records
+        the already-cancelled MM residual separately. Normal production does not pay for these array copies.
+        """
+        if self._built:
+            raise RuntimeError("enable_force_debug() must be called before build()")
+        interval, top_n = int(interval), int(top_n)
+        if interval < 1 or top_n < 1:
+            raise ValueError("force-debug interval and top_n must be positive")
+        out = Path(output_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        self._force_debug = {
+            "dir": out, "interval": interval, "top_n": top_n,
+            "label": "build", "step": 0, "capture": 0,
+        }
+        self._oniom_diagnostics = {}
+
+    def set_force_debug_label(self, label: str) -> None:
+        if self._force_debug is not None:
+            self._force_debug["label"] = str(label)
+            self._force_debug["step"] = 0
 
     # --- build -----------------------------------------------------------------------------------
     def build(self, positions_ang: Optional[np.ndarray] = None) -> None:
@@ -120,11 +162,7 @@ class OpenMMEngine(MDEngine):
                 f"region; freed {len(drop)} SETTLE constraint(s) so the MLIP governs them. Bulk water stays "
                 "rigid.", stacklevel=2)
         self._assert_ml_region_unconstrained(mm_system)
-        # Reference geometry for the ML-ML exclusion criterion (which pairs the MLIP actually supplies).
-        ref_ang = (np.asarray(positions_ang, float) if positions_ang is not None
-                   else np.asarray(inpcrd.positions.value_in_unit(unit.angstrom)) if inpcrd is not None
-                   else None)
-        system = self._make_mixed_system(prm.topology, mm_system, positions_ang=ref_ang)
+        system = self._make_mixed_system(prm.topology, mm_system)
         self._add_cv_restraints(system)
         self.system = system
 
@@ -153,16 +191,41 @@ class OpenMMEngine(MDEngine):
             candidates = ["CUDA", "OpenCL", "CPU"]
 
         def make_integrator():
-            return mm.LangevinMiddleIntegrator(
+            integrator = mm.LangevinMiddleIntegrator(
                 self.cfg["temperature_K"] * unit.kelvin,
                 self.cfg["friction_per_ps"] / unit.picosecond,
                 self.cfg["timestep_fs"] * unit.femtoseconds,
             )
+            if self._integrator_seed is not None:
+                integrator.setRandomNumberSeed(self._integrator_seed)
+            return integrator
 
         from .._omm import select_platform
         self.context, self.integrator, self.platform_name = select_platform(
             system, make_integrator, candidates=candidates, precision=prec, positions=pos, box=box)
         self._built = True
+
+    def close(self) -> None:
+        """Release the parent GPU runtime before independent window subprocesses start.
+
+        The chained initializer retains this engine through its runner object. Merely deleting one local
+        reference therefore leaves the OpenMM Context and MLIP model resident on GPU 0, where the first
+        production worker also needs to build. Clear every owning reference and return torch's cached
+        allocation so all GPUs can be used for window sampling.
+        """
+        self.context = None
+        self.integrator = None
+        self.system = None
+        self.topology = None
+        self._built = False
+        import gc
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except ImportError:
+            pass
 
     def _ml_region_water_atoms(self, topology) -> set:
         """Atom indices of every water residue that has at least one atom in the ML region.
@@ -182,13 +245,12 @@ class OpenMMEngine(MDEngine):
         return out
 
     def _assert_ml_region_unconstrained(self, mm_system) -> None:
-        """Fail the build if any holonomic constraint has BOTH particles inside the ML region.
+        """Fail the build if either endpoint of a holonomic constraint is inside the ML region.
 
         A constraint is enforced by projecting the geometry back onto it after every step, so it is immune
         to the MLIP and to a restraint of any force constant: the bond simply cannot change length. A
         reacting X-H constrained this way silently turns the whole run into a measurement of the constraint
-        rather than of the potential — with no error, no NaN, and a plausible-looking barrier. The default
-        `method: oniom` uses the full MM system unchanged, so nothing downstream removes these.
+        rather than of the potential — with no error, no NaN, and a plausible-looking barrier.
         """
         if resolve_mlip(self.cfg.get("mlip", "uma")) == "mm":
             return                      # pure MM: no ML region semantics, constraints are legitimate
@@ -214,7 +276,7 @@ class OpenMMEngine(MDEngine):
             "Set engine.constraints: None (and lower engine.timestep_fs to ~0.5 fs)."
         )
 
-    def _make_mixed_system(self, topology, mm_system, positions_ang=None):
+    def _make_mixed_system(self, topology, mm_system):
         mlip = resolve_mlip(self.cfg.get("mlip", "uma"))
         if mlip == "mm":
             # Pure MM: no ML potential. The whole box runs at the AMBER (MM) level — for a system too
@@ -224,37 +286,32 @@ class OpenMMEngine(MDEngine):
         calc = build_ase_calculator(
             mlip, model=self.cfg.get("ml_model"), precision=self.cfg.get("precision", "auto"),
             device=self.cfg.get("device", "auto"), task=self.cfg.get("task", "omol"),
+            mlip_compile=self.cfg.get("mlip_compile", False),
         )
         charge, spin = int(self.cfg.get("charge", 0)), int(self.cfg.get("spin", 1))
         method = self.cfg.get("method", "oniom")
-        if method == "oniom":
-            # Subtractive ONIOM (default): E = E_MM^full,PBC + [E_ML^model - E_MM^model]. The full MM is
-            # UNCHANGED (fast PME, no O(N^2) exceptions); the per-step PythonForce removes the ML-internal MM
-            # at the vacuum (NoCutoff) level and adds the ML potential. ML-MM, cross-region ML-ML and ML
-            # periodic-IMAGE interactions all stay at MM level in E_MM^full — the MLIP never computes an
-            # image. Best for a large active-site pocket under PBC.
-            from ..mlmm import build_oniom_force
-            mm_system.addForce(build_oniom_force(topology, self.ml_atoms, calc, self.prmtop_path, charge, spin))
-            return mm_system
-        if method != "qmmm":
+        if method not in ("oniom", "qmmm"):
             raise ValueError(f"unknown engine.method {method!r}; use 'oniom' (default) or 'qmmm'")
-        # Additive mechanical-embedding ML/MM (E_ML + E_MM + E_ML-MM): carve_mm_system removes the ML-internal
-        # MM bonded terms and excludes the ML-ML nonbonded pairs the MLIP supplies (within its receptive
-        # field), and a per-step PythonForce adds E_ML. Simpler energy expression, but excluding ML-ML
-        # nonbonded from the PERIODIC PME MM is the O(N^2)-exception + ML-image awkwardness ONIOM avoids.
-        from ..backends import receptive_field_ang
+
+        # Both names use one bounded mechanical-embedding realization:
+        #
+        #   oniom: MM(real,PBC) + ML(model,vac) - MM(model,NoCutoff)
+        #        -> [MM(real)-MM(model)]_symbolic + ML(model)
+        #   qmmm:  MM(environment + ML-MM + ML images) + ML(model)
+        #
+        # With identical real-atom parameters these are the same Hamiltonian.  Removing the model-internal
+        # terms from the MM System BEFORE Context creation is essential: a literal full-MM PythonForce
+        # subtraction materializes individually singular forces in OpenMM's signed fixed-point GPU buffer,
+        # where they can overflow before cancelling.  build_oniom_force remains the all-Reference oracle used
+        # by tests/debugging, not the production integrator path.
         from ..mlmm import build_ml_force, carve_mm_system
-        rf = receptive_field_ang(calc, mlip)
-        if rf is None and positions_ang is not None and len(self.ml_atoms) > 200:
-            warnings.warn(
-                f"{mlip}: receptive field unknown, so every ML-ML pair is excluded from MM. For an ML region "
-                f"of {len(self.ml_atoms)} atoms this deletes the interaction of any pair the model does not "
-                f"actually compute; prefer method: oniom, or a region smaller than the receptive field.",
-                stacklevel=2)
-        system = carve_mm_system(mm_system, self.ml_atoms,
-                                 ml_cutoff=(rf if positions_ang is not None else None),
-                                 positions_ang=positions_ang)
-        system.addForce(build_ml_force(topology, self.ml_atoms, calc, charge, spin))
+        system = carve_mm_system(mm_system, self.ml_atoms)
+        ml_force = build_ml_force(
+            topology, self.ml_atoms, calc, charge, spin,
+            diagnostics=self._oniom_diagnostics if self._force_debug is not None else None)
+        if method == "oniom":
+            ml_force.setName("FEScout symbolic ONIOM high-level term")
+        system.addForce(ml_force)
         return system
 
     # --- CV restraint forces ---------------------------------------------------------------------
@@ -280,6 +337,8 @@ class OpenMMEngine(MDEngine):
                 _add_globals(f, kname, cname); f.addTorsion(int(a), int(b), int(c), int(d), [])
             else:
                 raise NotImplementedError(f"restraint for CV kind {cv.kind!r} not implemented")
+            f.setName(f"FEScout CV restraint {i}: {cv.name}")
+            f.setForceGroup(30)
             self._restraint_names.append((kname, cname))
             system.addForce(f)
 
@@ -306,7 +365,16 @@ class OpenMMEngine(MDEngine):
 
     def minimize(self, steps: int = 0) -> None:
         import openmm as mm
-        mm.LocalEnergyMinimizer.minimize(self.context, maxIterations=steps or self.cfg["minimize_steps"])
+        if self._force_debug is None:
+            mm.LocalEnergyMinimizer.minimize(self.context, maxIterations=steps or self.cfg["minimize_steps"])
+            return
+        try:
+            self._capture_force_diagnostics("pre_minimize")
+            mm.LocalEnergyMinimizer.minimize(self.context, maxIterations=steps or self.cfg["minimize_steps"])
+            self._capture_force_diagnostics("post_minimize")
+        except Exception as exc:
+            self._dump_force_debug_failure("minimize", exc)
+            raise
 
     def thermalize(self, seed: int) -> None:
         self.context.setVelocitiesToTemperature(self.cfg["temperature_K"], int(seed) & 0x7FFFFFFF)
@@ -319,7 +387,262 @@ class OpenMMEngine(MDEngine):
             self.context.setParameter(kname, 0.0)
 
     def run(self, steps: int) -> None:
-        self.integrator.step(int(steps))
+        steps = int(steps)
+        if self._force_debug is None:
+            self.integrator.step(steps)
+            return
+        interval = self._force_debug["interval"]
+        remaining = steps
+        try:
+            self._capture_force_diagnostics("pre_run")
+            while remaining:
+                chunk = min(interval, remaining)
+                self.integrator.step(chunk)
+                self._force_debug["step"] += chunk
+                remaining -= chunk
+                self._capture_force_diagnostics("post_step")
+        except Exception as exc:
+            self._dump_force_debug_failure("integrator", exc)
+            raise
+
+    def _capture_force_diagnostics(self, event: str) -> dict:
+        """Record component forces, top-force atoms, and constraint errors for one finite state."""
+        from openmm import unit
+
+        cfg = self._force_debug
+        if cfg is None:
+            return {}
+        components = {}
+        positions = box = None
+        # Amber remains in group 0; CV restraints and the ML term use groups 30 and 31.
+        for name, group in (
+                ("mm_residual", 0), ("restraint", 30), ("mlmm_correction", 31)):
+            state = self.context.getState(
+                getPositions=(group == 0), getEnergy=True, getForces=True, groups={group})
+            components[name] = {
+                "energy_kjmol": float(state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)),
+                "forces": np.asarray(
+                    state.getForces(asNumpy=True).value_in_unit(
+                        unit.kilojoule_per_mole / unit.nanometer), float),
+            }
+            if group == 0:
+                positions = np.asarray(
+                    state.getPositions(asNumpy=True).value_in_unit(unit.angstrom), float)
+                box = np.asarray(
+                    state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(unit.angstrom), float)
+        total_force = sum(c["forces"] for c in components.values())
+        total_energy = sum(c["energy_kjmol"] for c in components.values())
+        components["total"] = {"energy_kjmol": total_energy, "forces": total_force}
+
+        top_n = cfg["top_n"]
+        summary = {
+            "event": event,
+            "label": cfg["label"],
+            "step": cfg["step"],
+            "capture": cfg["capture"],
+            "cv": np.asarray(self.cvset.value(positions), float).tolist(),
+            "components": {
+                name: {
+                    "energy_kjmol": values["energy_kjmol"],
+                    "finite": bool(np.isfinite(values["energy_kjmol"])
+                                   and np.all(np.isfinite(values["forces"]))),
+                    "top_forces": self._top_force_rows(values["forces"], top_n, positions),
+                }
+                for name, values in components.items()
+            },
+            "constraints": self._constraint_error_summary(positions, box),
+        }
+        if self._oniom_diagnostics:
+            diag = self._oniom_diagnostics
+            summary["oniom"] = {
+                "mode": diag.get("mode", "literal"),
+                "evaluation": int(diag["evaluation"]),
+                "e_ml_kjmol": float(diag["e_ml_kjmol"]),
+                "top_ml_forces": self._top_model_force_rows(
+                    diag["f_ml_kjmol_nm"], diag, top_n, include_links=True),
+            }
+            if "e_mm_model_kjmol" in diag:
+                summary["oniom"]["e_mm_model_kjmol"] = float(diag["e_mm_model_kjmol"])
+            if "f_mm_model_kjmol_nm" in diag:
+                summary["oniom"]["top_model_mm_forces"] = self._top_model_force_rows(
+                    diag["f_mm_model_kjmol_nm"], diag, top_n, include_links=False)
+
+        cfg["capture"] += 1
+        with open(cfg["dir"] / "force_diagnostics.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(summary, sort_keys=True) + "\n")
+        snapshot = {
+            "positions_ang": positions, "box_ang": box,
+            **{f"force_{name}_kjmol_nm": values["forces"] for name, values in components.items()},
+        }
+        if self._oniom_diagnostics:
+            diag = self._oniom_diagnostics
+            snapshot.update({
+                "oniom_evaluation": np.asarray(int(diag["evaluation"])),
+                "oniom_model_positions_ang": diag["model_positions_ang"].copy(),
+                "oniom_f_ml_kjmol_nm": diag["f_ml_kjmol_nm"].copy(),
+                "oniom_real_ml_indices": diag["real_ml_indices"].copy(),
+                "oniom_link_ml_indices": diag["link_ml_indices"].copy(),
+                "oniom_link_mm_indices": diag["link_mm_indices"].copy(),
+            })
+            if "f_mm_model_kjmol_nm" in diag:
+                snapshot["oniom_f_mm_model_kjmol_nm"] = diag["f_mm_model_kjmol_nm"].copy()
+        self._last_force_snapshot = snapshot
+        return summary
+
+    def _top_force_rows(self, forces: np.ndarray, top_n: int,
+                        positions_ang: Optional[np.ndarray] = None) -> list:
+        norms = np.linalg.norm(forces, axis=1)
+        order = np.argsort(np.nan_to_num(norms, nan=np.inf))[::-1][:top_n]
+        rows = []
+        for i in order:
+            i = int(i)
+            row = {
+                **self._particle_identity(i),
+                "norm_kjmol_nm": float(norms[i]),
+                "force_kjmol_nm": np.asarray(forces[i], float).tolist(),
+            }
+            if positions_ang is not None:
+                row["position_ang"] = np.asarray(positions_ang[i], float).tolist()
+            rows.append(row)
+        return rows
+
+    def _top_model_force_rows(self, forces: np.ndarray, diag: dict, top_n: int,
+                              include_links: bool) -> list:
+        norms = np.linalg.norm(forces, axis=1)
+        order = np.argsort(np.nan_to_num(norms, nan=np.inf))[::-1][:top_n]
+        real = np.asarray(diag["real_ml_indices"], int)
+        rows = []
+        for local in order:
+            local = int(local)
+            if local < len(real):
+                ident = self._particle_identity(int(real[local]))
+            elif include_links:
+                k = local - len(real)
+                ident = {
+                    "particle": None, "atom": f"link-H-{k}", "residue": "LINK",
+                    "residue_index": None, "is_ml": True, "is_water": False,
+                    "link_parent": int(diag["link_ml_indices"][k]),
+                    "link_boundary": int(diag["link_mm_indices"][k]),
+                }
+            else:
+                continue
+            rows.append({
+                **ident, "model_index": local, "norm_kjmol_nm": float(norms[local]),
+                "force_kjmol_nm": np.asarray(forces[local], float).tolist(),
+                "position_ang": np.asarray(diag["model_positions_ang"][local], float).tolist(),
+            })
+        return rows
+
+    def _particle_identity(self, index: int) -> dict:
+        from ..resdata import WATER
+
+        if self._debug_atoms is None:
+            self._debug_atoms = list(self.topology.atoms())
+        atoms = self._debug_atoms
+        if index >= len(atoms):
+            return {
+                "particle": index, "atom": "<virtual>", "residue": "<none>",
+                "residue_index": None, "is_ml": index in self.ml_atoms, "is_water": False,
+            }
+        atom = atoms[index]
+        residue = atom.residue
+        return {
+            "particle": index,
+            "atom": atom.name,
+            "residue": residue.name,
+            "residue_index": residue.index,
+            "residue_id": residue.id,
+            "element": atom.element.symbol if atom.element is not None else None,
+            "is_ml": index in self.ml_atoms,
+            "is_water": residue.name.strip().upper() in WATER,
+        }
+
+    def _constraint_error_summary(self, positions_ang: np.ndarray, box_ang: np.ndarray) -> dict:
+        from openmm import unit
+
+        n = self.system.getNumConstraints()
+        if not n:
+            return {"count": 0, "max_error_ang": 0.0}
+        if self._constraint_debug_cache is None:
+            p1 = np.empty(n, dtype=int)
+            p2 = np.empty(n, dtype=int)
+            target = np.empty(n, dtype=float)
+            for i in range(n):
+                a, b, d = self.system.getConstraintParameters(i)
+                p1[i], p2[i] = int(a), int(b)
+                target[i] = float(d.value_in_unit(unit.angstrom))
+            self._constraint_debug_cache = (p1, p2, target)
+        p1, p2, target = self._constraint_debug_cache
+        delta = positions_ang[p2] - positions_ang[p1]
+        if np.all(np.isfinite(box_ang)) and abs(np.linalg.det(box_ang)) > 1e-12:
+            frac = delta @ np.linalg.inv(box_ang)
+            delta -= np.rint(frac) @ box_ang
+        distance = np.linalg.norm(delta, axis=1)
+        error = np.abs(distance - target)
+        finite = np.isfinite(distance) & np.isfinite(error)
+        bad = np.flatnonzero(~finite)
+        out = {
+            "count": n,
+            "nonfinite_count": int(len(bad)),
+            "nonfinite_pairs": [
+                {
+                    "particle1": self._particle_identity(int(p1[i])),
+                    "particle2": self._particle_identity(int(p2[i])),
+                }
+                for i in bad[:5]
+            ],
+            "tolerance": float(self.integrator.getConstraintTolerance()),
+        }
+        if not np.any(finite):
+            out.update(max_error_ang=None, max_relative_error=None)
+            return out
+        candidates = np.flatnonzero(finite)
+        k = int(candidates[np.argmax(error[finite])])
+        out.update({
+            "max_error_ang": float(error[k]),
+            "max_relative_error": float(error[k] / target[k]),
+            "distance_ang": float(distance[k]),
+            "target_ang": float(target[k]),
+            "particle1": self._particle_identity(int(p1[k])),
+            "particle2": self._particle_identity(int(p2[k])),
+        })
+        return out
+
+    def _dump_force_debug_failure(self, event: str, exc: Exception) -> None:
+        cfg = self._force_debug
+        if cfg is None:
+            return
+        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in cfg["label"])
+        stem = cfg["dir"] / f"failure_{safe}_{event}_step{cfg['step']:06d}"
+        payload = dict(self._last_force_snapshot or {})
+        # Keep the last coherent full-Context capture intact, but also preserve the newer raw ONIOM
+        # callback that raised.  The latter pinpoints the first singular model geometry rather than a
+        # downstream NaN frame.
+        failure_diag = self._oniom_diagnostics or {}
+        failure_keys = {
+            "model_positions_ang": "failure_oniom_model_positions_ang",
+            "f_ml_kjmol_nm": "failure_oniom_f_ml_kjmol_nm",
+            "f_mm_model_kjmol_nm": "failure_oniom_f_mm_model_kjmol_nm",
+            "correction_forces_kjmol_nm": "failure_oniom_correction_forces_kjmol_nm",
+            "real_ml_indices": "failure_oniom_real_ml_indices",
+            "link_ml_indices": "failure_oniom_link_ml_indices",
+            "link_mm_indices": "failure_oniom_link_mm_indices",
+        }
+        if "evaluation" in failure_diag:
+            payload["failure_oniom_evaluation"] = np.asarray(int(failure_diag["evaluation"]))
+        for source, target in failure_keys.items():
+            if source in failure_diag:
+                payload[target] = np.asarray(failure_diag[source]).copy()
+        if payload:
+            np.savez_compressed(str(stem) + ".npz", **payload)
+        with open(str(stem) + ".json", "w", encoding="utf-8") as fh:
+            json.dump({
+                "event": event, "label": cfg["label"], "step": cfg["step"],
+                "exception": f"{type(exc).__name__}: {exc}",
+                "last_snapshot": str(stem) + ".npz" if payload else None,
+                "failure_oniom_evaluation": (
+                    int(failure_diag["evaluation"]) if "evaluation" in failure_diag else None),
+            }, fh, indent=2, sort_keys=True)
 
     def cv(self) -> np.ndarray:
         return self.cvset.value(self.get_positions())
@@ -333,6 +656,17 @@ class OpenMMEngine(MDEngine):
         from openmm import unit
         bv = self.context.getState().getPeriodicBoxVectors(asNumpy=True)
         return np.array(bv.value_in_unit(unit.angstrom))
+
+    def record_observables(self, include_energy: bool = False) -> dict:
+        """Read positions, box, CV, and optional energy from one OpenMM State."""
+        from openmm import unit
+        st = self.context.getState(getPositions=True, getEnergy=bool(include_energy))
+        pos = np.asarray(st.getPositions(asNumpy=True).value_in_unit(unit.angstrom), float)
+        box = np.asarray(st.getPeriodicBoxVectors(asNumpy=True).value_in_unit(unit.angstrom), float)
+        energy = (float(st.getPotentialEnergy().value_in_unit(unit.kilocalorie_per_mole))
+                  if include_energy else None)
+        return {"positions": pos, "box": box, "cv": np.asarray(self.cvset.value(pos), float),
+                "energy": energy}
 
     def save_state(self):
         from openmm import unit

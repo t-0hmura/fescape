@@ -1,7 +1,7 @@
 """Shared free-energy back end for the `string` and `umbrella` methods.
 
-Both methods end the same way: umbrella-sample a set of windows (recording energy + structure every
-``record_stride`` steps), build the PMF with MBAR, and extract the TS structure(s) at the barrier(s).
+Both methods end the same way: umbrella-sample a set of windows (sampling CVs at ``sample_stride`` and
+recording structures at ``record_stride``), build the PMF with MBAR, and extract the TS structure(s).
 ``string`` optimizes the window path first (SMwST); ``umbrella`` takes a fixed user-defined path. This
 module owns the common tail so the two stages differ only in how they produce the window string.
 """
@@ -59,6 +59,7 @@ def finalize_fes(cfg: dict, out, cvset, string, samples, rec_summary, logger=pri
     from .tsextract import extract_ts
 
     out = Path(out)
+    _clear_published_fes(out)
     result = result if result is not None else {"fes": None, "recording": None, "ts": [], "barrier_kcal": None}
     result["recording"] = rec_summary
     wf = float(cfg["fes"]["window_force"])
@@ -82,13 +83,13 @@ def finalize_fes(cfg: dict, out, cvset, string, samples, rec_summary, logger=pri
         raise RuntimeError(
             f"[{label}] MBAR PMF is entirely non-finite (window overlap/sampling insufficient); "
             "not saving results. Increase window overlap, window_steps, or the number of windows.")
+    _validate_fes_acceptance(
+        fes_result, string, cvset, cfg["fes"], segment_bounds=segment_bounds, label=label)
     result["fes"] = fes_result
     # Forward activation barrier = global maximum minus the REACTANT-SIDE basin (lowest point up to the
     # peak), not the full PMF range — the latter over-counts when the product basin is lower than the
-    # reactant. (Per-step barriers are computed the same way in tsextract.)
-    i_peak = int(np.nanargmax(Fs))
-    reactant_basin = float(np.nanmin(Fs[:i_peak + 1])) if i_peak > 0 else float(Fs[i_peak])
-    barrier = float(Fs[i_peak] - reactant_basin)
+    # reactant. The same helper supplies the PMF figure title.
+    barrier = analysis.forward_barrier(Fs)
     result["barrier_kcal"] = barrier
     logger(f"[{label}] PMF barrier = {barrier:.2f} kcal/mol")
 
@@ -106,3 +107,76 @@ def finalize_fes(cfg: dict, out, cvset, string, samples, rec_summary, logger=pri
     except Exception as exc:  # plots are best-effort
         logger(f"[{label}] skipped plots: {exc}")
     return result
+
+
+def _clear_published_fes(out: Path) -> None:
+    """Invalidate prior result/TS artifacts before a new estimator attempt can fail."""
+    from .tsextract import _clear_old_ts
+
+    out = Path(out)
+    for name in ("fes.npz", "string_final.npy", "pmf.png", "fes_2d.png"):
+        (out / name).unlink(missing_ok=True)
+    _clear_old_ts(out)
+
+
+def _validate_fes_acceptance(fes_result, string, cvset, fes_cfg, segment_bounds=None,
+                             label: str = "production") -> None:
+    """Reject an MBAR result that lacks correlated-sample support, window overlap, or a sampled TS."""
+    failures = []
+    n_windows = int(len(string.images))
+    min_eff = int(fes_cfg.get("min_effective_samples", 50))
+    n_eff = np.asarray(fes_result.get("n_samples_uncorrelated", []), int)
+    if n_eff.shape != (n_windows,):
+        failures.append(
+            f"effective-sample diagnostics have shape {n_eff.shape}, expected {(n_windows,)}")
+    elif np.any(n_eff < min_eff):
+        bad = np.flatnonzero(n_eff < min_eff)
+        failures.append(
+            f"effective samples below {min_eff} in windows "
+            f"{[(int(i), int(n_eff[i])) for i in bad[:12]]}")
+
+    min_overlap = float(fes_cfg.get("min_neighbor_overlap", 0.03))
+    adjacent = np.asarray(fes_result.get("adjacent_overlap", []), float)
+    n_edges = max(n_windows - 1, 0)
+    if adjacent.shape != (n_edges,):
+        failures.append(
+            f"neighbor-overlap diagnostics have shape {adjacent.shape}, expected {(n_edges,)}")
+    elif np.any(~np.isfinite(adjacent) | (adjacent < min_overlap)):
+        bad = np.flatnonzero(~np.isfinite(adjacent) | (adjacent < min_overlap))
+        failures.append(
+            f"neighbor overlap below {min_overlap:.3f} at edges "
+            f"{[(int(i), int(i + 1), float(adjacent[i])) for i in bad[:12]]}")
+
+    F = np.asarray(fes_result["F_s"], float)
+    s = np.asarray(fes_result["s"], float)
+    finite = np.isfinite(F)
+    idx = np.flatnonzero(finite)
+    if idx.size and np.any(~finite[idx[0]:idx[-1] + 1]):
+        gaps = np.flatnonzero(~finite[idx[0]:idx[-1] + 1]) + idx[0]
+        failures.append(f"unsampled internal PMF bins {gaps[:12].tolist()}")
+
+    if bool(fes_cfg.get("require_internal_maximum", True)):
+        from .fes import arc_labels
+        labels = arc_labels(np.asarray(string.images, float), cvset)
+        bounds = list(segment_bounds) if segment_bounds is not None else [len(labels)]
+        starts = [0] + [b - 1 for b in bounds[:-1]]
+        for seg, (i0, i1) in enumerate(zip(starts, bounds), start=1):
+            lo, hi = float(labels[i0]), float(labels[i1 - 1])
+            region = np.flatnonzero(finite & (s >= lo - 1e-9) & (s <= hi + 1e-9))
+            if len(region) < 3:
+                failures.append(
+                    f"segment {seg} has only {len(region)} finite PMF bins")
+                continue
+            fmax = float(np.max(F[region]))
+            at_start = bool(np.isclose(F[region[0]], fmax, rtol=1e-8, atol=1e-8))
+            at_end = bool(np.isclose(F[region[-1]], fmax, rtol=1e-8, atol=1e-8))
+            if at_start or at_end:
+                side = "both boundaries" if at_start and at_end else ("start" if at_start else "end")
+                boundary = int(region[0] if at_start else region[-1])
+                failures.append(
+                    f"segment {seg} PMF maximum reaches its sampled {side} (s={s[boundary]:.3f}); "
+                    "the barrier has not turned over inside the declared path")
+
+    if failures:
+        raise RuntimeError(
+            f"[{label}] MBAR acceptance failed; not saving FES/TS artifacts: " + "; ".join(failures))

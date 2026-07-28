@@ -12,14 +12,127 @@ multi-GPU driver.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 import numpy as np
+
+
+PREPARATION_FILE = "preparation.json"
+WINDOW_DONE_FILE = "done.json"
+
+
+def _atomic_write_json(path: Path, payload: dict) -> None:
+    """Publish JSON last using a unique same-directory temporary file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(payload, fh, indent=2, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def expected_prep_fingerprint(cfg: dict, workdir: Path, out: Path) -> str:
+    """Preparation identity, excluding production/analysis-only FES settings."""
+    from .pipeline import _expected_fp, _load_manifest
+    stage = "swarm" if Path(out).name == "d_swarm" else "umbrella"
+    wd = Path(workdir)
+    prep_cfg = dict(cfg)
+    prep_cfg["fes"] = {}
+    return _expected_fp(prep_cfg, wd, stage, _load_manifest(wd))
+
+
+def expected_prep_fingerprints(cfg: dict, workdir: Path, out: Path) -> tuple[str, ...]:
+    """Current preparation identity plus the pre-separation legacy identity for validated reuse."""
+    from .pipeline import _expected_fp, _load_manifest
+
+    current = expected_prep_fingerprint(cfg, workdir, out)
+    stage = "swarm" if Path(out).name == "d_swarm" else "umbrella"
+    wd = Path(workdir)
+    legacy = _expected_fp(cfg, wd, stage, _load_manifest(wd))
+    return tuple(dict.fromkeys((current, legacy)))
+
+
+def window_sampling_fingerprint(fes_cfg: dict, index: int) -> str:
+    """Identity of the sampling protocol actually used by one production window."""
+    from .fes import sampling_strides, window_steps_for
+
+    n_steps = window_steps_for(fes_cfg, int(index))
+    recording = int(fes_cfg.get("record_stride", 0) or 0) > 0
+    sample_stride, record_stride, energy_stride = sampling_strides(
+        fes_cfg, n_steps, recording)
+    payload = {
+        "window_force": fes_cfg.get("window_force"),
+        "window_equil_steps": int(fes_cfg.get("window_equil_steps", 0) or 0),
+        "window_steps": n_steps,
+        "sample_stride": sample_stride,
+        "record_stride": record_stride,
+        "energy_stride": energy_stride,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def load_preparation(
+        out: Path, expected_fingerprint: Optional[str | Sequence[str]] = None) -> dict:
+    """Load and validate the manifest-last preparation commit."""
+    out = Path(out)
+    path = out / PREPARATION_FILE
+    if not path.exists():
+        raise FileNotFoundError(f"umbrella preparation is incomplete: missing {path}")
+    try:
+        prep = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"invalid umbrella preparation manifest {path}: {exc}") from exc
+    required = {"generation", "fingerprint", "n_windows", "n_cv", "centers", "string_sha256"}
+    missing = required - set(prep)
+    if missing:
+        raise RuntimeError(f"umbrella preparation manifest lacks {sorted(missing)}")
+    migrate_to = None
+    if expected_fingerprint is not None:
+        expected_values = ([expected_fingerprint] if isinstance(expected_fingerprint, str)
+                           else [str(value) for value in expected_fingerprint])
+        accepted = set(expected_values)
+        if prep["fingerprint"] not in accepted:
+            raise RuntimeError(
+                "umbrella preparation does not match the current config/release inputs; "
+                "rerun --phase prepare")
+        if len(expected_values) > 1:
+            migrate_to = expected_values[0]
+    images = np.load(out / "string_windows.npy")
+    digest = hashlib.sha256(np.ascontiguousarray(images).tobytes()).hexdigest()
+    if digest != prep["string_sha256"] or list(images.shape) != [prep["n_windows"], prep["n_cv"]]:
+        raise RuntimeError("umbrella preparation string does not match its manifest; rerun prepare")
+    if not np.allclose(images, np.asarray(prep["centers"], float), rtol=0.0, atol=1e-12):
+        raise RuntimeError("umbrella preparation centers do not match its manifest; rerun prepare")
+    missing_seeds = [i for i in range(int(prep["n_windows"]))
+                     if not (out / "_seeds" / f"state_{i:04d}.npz").exists()]
+    if missing_seeds:
+        raise RuntimeError(f"umbrella preparation lacks seed states {missing_seeds[:12]}; rerun prepare")
+    # A legacy full-FES fingerprint was accepted only because it exactly matches the current config.
+    # Upgrade it after every payload check succeeds so later analysis or per-window length changes can
+    # reuse this generation under the separated preparation identity. Concurrent readers write the same
+    # JSON through unique atomic temporaries, so an array-start race remains safe.
+    if migrate_to is not None and prep["fingerprint"] != migrate_to:
+        prep = {**prep, "fingerprint": migrate_to}
+        _atomic_write_json(path, prep)
+    return prep
 
 
 def detect_gpu_ids(explicit: Optional[List[int]] = None,
@@ -60,15 +173,34 @@ def resolve_workers(cfg: dict, n_windows: int, logger=print) -> tuple:
     return workers, gpu_ids
 
 
-def persist_prep(out: Path, string, image_states, engine, logger=print) -> None:
-    """Write the window string + each window's seed state so subprocess windows share one initialization."""
+def persist_prep(out: Path, string, image_states, engine, prep_fingerprint: str,
+                 logger=print) -> dict:
+    """Persist seed payloads, then atomically publish their generation manifest last."""
     out = Path(out)
-    np.save(out / "string_windows.npy", np.asarray(string.images, float))
+    out.mkdir(parents=True, exist_ok=True)
+    manifest_path = out / PREPARATION_FILE
+    manifest_path.unlink(missing_ok=True)
+    images = np.asarray(string.images, float)
+    if len(image_states) != len(images):
+        raise ValueError(f"preparation has {len(images)} centers but {len(image_states)} seed states")
+    tmp = out / f".string_windows.{uuid.uuid4().hex}.tmp.npy"
+    np.save(tmp, images)
+    os.replace(tmp, out / "string_windows.npy")
     seeds = out / "_seeds"
     seeds.mkdir(parents=True, exist_ok=True)
     for i, st in enumerate(image_states):
         engine.save_state_to(st, seeds / f"state_{i:04d}.npz")
+    prep = {
+        "generation": uuid.uuid4().hex,
+        "fingerprint": str(prep_fingerprint),
+        "n_windows": int(images.shape[0]),
+        "n_cv": int(images.shape[1]),
+        "centers": images.tolist(),
+        "string_sha256": hashlib.sha256(np.ascontiguousarray(images).tobytes()).hexdigest(),
+    }
+    _atomic_write_json(manifest_path, prep)
     logger(f"[parallel] persisted {len(image_states)} window seed states -> {seeds}")
+    return prep
 
 
 def run_windows_parallel(config_path: str, out: Path, n_windows: int, cfg: dict, logger=print) -> None:
@@ -90,6 +222,9 @@ def run_windows_parallel(config_path: str, out: Path, n_windows: int, cfg: dict,
     def launch(win: int, gpu: int):
         env = dict(os.environ)
         env["CUDA_VISIBLE_DEVICES"] = str(gpu)
+        # CUDA_VISIBLE_DEVICES exposes one physical GPU as logical device 0 to torch and OpenMM's
+        # CUDA/OpenCL platforms. Pin both OpenMM backends to that logical device explicitly.
+        env["FESCOUT_OPENMM_DEVICE_INDEX"] = "0"
         env["PYTHONUNBUFFERED"] = "1"
         lf = open(logdir / f"window_{win:04d}.log", "w")
         cmd = [sys.executable, "-m", "fescout._window", "--config", config_path,
@@ -126,22 +261,82 @@ def run_windows_parallel(config_path: str, out: Path, n_windows: int, cfg: dict,
 
 
 def collect_parallel(out: Path, n_windows: int, label: str, topology: str, record: bool,
-                     logger=print) -> tuple:
+                     cfg: dict, logger=print) -> tuple:
     """Gather per-window subprocess output: the MBAR sample list, and (if recorded) one concatenated
     recording matching the serial TrajectoryRecorder output shape. Returns (samples, rec_summary)."""
+    from .fes import window_steps_for
+
     out = Path(out)
+    prep = load_preparation(
+        out, expected_fingerprint=expected_prep_fingerprints(cfg, out.parent, out))
+    if int(prep["n_windows"]) != int(n_windows):
+        raise RuntimeError(f"prepared {prep['n_windows']} windows but collect requested {n_windows}")
     samples: List[np.ndarray] = []
     missing = []
     for i in range(n_windows):
-        f = out / "_windows" / f"window_{i:04d}" / "samples.npz"
-        if not f.exists():
+        wdir = out / "_windows" / f"window_{i:04d}"
+        f = wdir / "samples.npz"
+        done_path = wdir / WINDOW_DONE_FILE
+        if not done_path.exists():
             missing.append(i)
             continue
-        samples.append(np.asarray(np.load(f, allow_pickle=True)["samples"], float))
+        try:
+            marker = json.loads(done_path.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"window {i} has an invalid completion marker: {exc}") from exc
+        expected_center = np.asarray(prep["centers"][i], float)
+        expected_steps = window_steps_for(cfg["fes"], i)
+        expected_sampling = window_sampling_fingerprint(cfg["fes"], i)
+        if (marker.get("generation") != prep["generation"] or marker.get("index") != i
+                or marker.get("requested_steps") != expected_steps
+                or marker.get("completed_steps") != expected_steps
+                or marker.get("sampling_fingerprint") != expected_sampling):
+            raise RuntimeError(
+                f"window {i} completion marker is stale or has the wrong sampling protocol")
+        if not np.allclose(np.asarray(marker.get("center"), float), expected_center,
+                           rtol=0.0, atol=1e-12):
+            raise RuntimeError(f"window {i} completion marker has the wrong center")
+        if int(marker.get("sample_stride", 0)) <= 0:
+            raise RuntimeError(f"window {i} completion marker has an invalid sample stride")
+        for stride_name in ("record_stride", "energy_stride"):
+            if int(marker.get(stride_name, -1)) < 0:
+                raise RuntimeError(f"window {i} completion marker has an invalid {stride_name}")
+        if not f.exists():
+            raise FileNotFoundError(f"window {i} marker exists but samples payload is missing: {f}")
+        with np.load(f, allow_pickle=False) as payload:
+            arr = np.asarray(payload["samples"], float)
+            payload_index = int(payload["window"])
+            payload_center = np.asarray(payload["center"], float)
+            payload_generation = str(payload["generation"])
+        if (payload_generation != prep["generation"] or payload_index != i
+                or arr.ndim != 2 or arr.shape != (int(marker.get("n_samples", -1)),
+                                                  int(prep["n_cv"]))
+                or arr.shape[0] == 0 or not np.all(np.isfinite(arr))
+                or not np.allclose(payload_center, expected_center, rtol=0.0, atol=1e-12)):
+            raise RuntimeError(f"window {i} samples do not match its current preparation/marker")
+        if record:
+            rec_npz, rec_nc = wdir / "rec.npz", wdir / "rec.nc"
+            if not rec_npz.exists() or not rec_nc.exists():
+                raise FileNotFoundError(
+                    f"window {i} recording is incomplete: need both {rec_npz.name} and {rec_nc.name}")
+            with np.load(rec_npz, allow_pickle=False) as rec:
+                n_scalar = int(np.asarray(rec["cv"]).shape[0])
+                if (n_scalar != int(marker.get("n_frames", -1))
+                        or len(np.asarray(rec["window"])) != n_scalar
+                        or len(np.asarray(rec["step"])) != n_scalar):
+                    raise RuntimeError(f"window {i} scalar recording frame counts disagree")
+            from netCDF4 import Dataset
+            with Dataset(rec_nc, "r") as nc:
+                n_coord = int(nc.variables["coordinates"].shape[0])
+            if n_coord <= 0 or n_coord != n_scalar:
+                raise RuntimeError(f"window {i} coordinate/scalar frame counts disagree")
+        elif int(marker.get("n_frames", 0)) != 0:
+            raise RuntimeError(f"window {i} recorded frames although fes.record_stride is disabled")
+        samples.append(arr)
     if missing:
         raise FileNotFoundError(
-            f"{len(missing)} of {n_windows} windows produced no samples ({missing[:12]}"
-            f"{'...' if len(missing) > 12 else ''}); cannot collect a PMF with a hole.")
+            f"{len(missing)} of {n_windows} windows lack current-generation completion markers "
+            f"({missing[:12]}{'...' if len(missing) > 12 else ''}); cannot collect a PMF with a hole.")
 
     rec_summary = None
     if record:
@@ -153,49 +348,75 @@ def _concat_recordings(out: Path, n_windows: int, label: str, topology: str, log
     """Concatenate per-window rec.nc / rec.npz (in window order) into <label>.nc / <label>.npz, matching
     what the serial TrajectoryRecorder writes, so TS extraction and committor selection work unchanged."""
     from parmed.amber import NetCDFTraj
+    from .fes import atomic_save_npz
 
     out = Path(out)
     nc_out = out / f"{label}.nc"
     npz_out = out / f"{label}.npz"
-    _n_atoms = [None]   # topology is loaded lazily, only if some window actually recorded coordinates
-
-    def n_atoms():
-        if _n_atoms[0] is None:
-            from parmed import load_file
-            _n_atoms[0] = len(load_file(topology).atoms)
-        return _n_atoms[0]
-
+    tmp_nc = out / f".{nc_out.name}.{uuid.uuid4().hex}.tmp"
     traj = None
-    energy: List[float] = []
-    cv: List[np.ndarray] = []
-    window: List[int] = []
+    scalar = {name: [] for name in
+              ("energy", "energy_step", "energy_window", "cv", "step", "window")}
     n_frames = 0
-    for i in range(n_windows):
-        wdir = out / "_windows" / f"window_{i:04d}"
-        rec_npz = wdir / "rec.npz"
-        rec_nc = wdir / "rec.nc"
-        if not rec_npz.exists():
-            continue
-        d = np.load(rec_npz)
-        energy.extend(np.asarray(d["energy"], float).tolist())
-        cv.extend(list(np.asarray(d["cv"], float)))
-        window.extend(np.asarray(d["window"], int).tolist())
-        if rec_nc.exists():
-            src = NetCDFTraj.open_old(str(rec_nc))
-            coords = np.asarray(src.coordinates)          # (frames, n_atoms, 3)
-            boxes = np.asarray(src.box) if src.hasbox else None
-            if traj is None:
-                traj = NetCDFTraj.open_new(str(nc_out), n_atoms(), box=boxes is not None)
-            for fi in range(coords.shape[0]):
-                traj.add_coordinates(coords[fi])
-                if boxes is not None:
-                    traj.add_box(boxes[fi])
-            n_frames += coords.shape[0]
-            src.close()
-    if traj is not None:
-        traj.close()
-    np.savez(npz_out, energy=np.asarray(energy, float),
-             cv=np.asarray(cv, float) if cv else np.zeros((0, 0)),
-             window=np.asarray(window, int))
+    try:
+        for i in range(n_windows):
+            wdir = out / "_windows" / f"window_{i:04d}"
+            rec_npz = wdir / "rec.npz"
+            rec_nc = wdir / "rec.nc"
+            if not rec_npz.exists():
+                continue
+            with np.load(rec_npz, allow_pickle=False) as d:
+                for name in scalar:
+                    if name in d:
+                        scalar[name].append(np.asarray(d[name]))
+            if not rec_nc.exists():
+                continue
+            from netCDF4 import Dataset
+            with Dataset(rec_nc, "r") as src:
+                coords = src.variables["coordinates"]
+                n_src, n_atoms = int(coords.shape[0]), int(coords.shape[1])
+                has_box = "cell_lengths" in src.variables and "cell_angles" in src.variables
+                if traj is None:
+                    traj = NetCDFTraj.open_new(str(tmp_nc), n_atoms, box=has_box)
+                elif int(traj.atom) != n_atoms or bool(traj.hasbox) != has_box:
+                    raise RuntimeError(f"window {i} NetCDF shape/box metadata differs from earlier windows")
+                dst = traj._ncfile.variables
+                for start in range(0, n_src, 64):
+                    stop = min(start + 64, n_src)
+                    dst["coordinates"][n_frames + start:n_frames + stop] = coords[start:stop]
+                    if has_box:
+                        dst["cell_lengths"][n_frames + start:n_frames + stop] = \
+                            src.variables["cell_lengths"][start:stop]
+                        dst["cell_angles"][n_frames + start:n_frames + stop] = \
+                            src.variables["cell_angles"][start:stop]
+                    if "time" in src.variables:
+                        dst["time"][n_frames + start:n_frames + stop] = src.variables["time"][start:stop]
+                n_frames += n_src
+        if traj is not None:
+            traj.close()
+            traj = None
+            os.replace(tmp_nc, nc_out)
+    except BaseException:
+        if traj is not None:
+            traj.close()
+        tmp_nc.unlink(missing_ok=True)
+        raise
+
+    def joined(name: str, dtype, empty_shape=(0,)):
+        blocks = scalar[name]
+        return np.concatenate(blocks, axis=0).astype(dtype, copy=False) if blocks else np.zeros(empty_shape, dtype)
+
+    cv_blocks = scalar["cv"]
+    cv = np.concatenate(cv_blocks, axis=0).astype(float, copy=False) if cv_blocks else np.zeros((0, 0))
+    atomic_save_npz(
+        npz_out,
+        energy=joined("energy", float),
+        energy_step=joined("energy_step", int),
+        energy_window=joined("energy_window", int),
+        cv=cv,
+        step=joined("step", int),
+        window=joined("window", int),
+    )
     logger(f"[parallel] concatenated {n_frames} recorded frames -> {nc_out.name}")
-    return {"nc": str(nc_out) if traj is not None else None, "npz": str(npz_out), "n_frames": n_frames}
+    return {"nc": str(nc_out) if n_frames else None, "npz": str(npz_out), "n_frames": n_frames,
+            "n_energy": len(joined("energy", float))}

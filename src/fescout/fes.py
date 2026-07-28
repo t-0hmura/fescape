@@ -8,6 +8,7 @@ Units: distance CVs in Angstrom, energies in kcal/mol. kT = kB * T with kB in kc
 from __future__ import annotations
 
 import os
+import uuid
 import warnings
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
@@ -20,6 +21,7 @@ from .engines.base import MDEngine
 from .string import String
 
 KB_KCAL = 0.0019872041  # Boltzmann constant, kcal/mol/K
+_MBAR_DEVICE_CONFIGURED: str | None = None
 
 
 def atomic_save_npz(path: Path, **arrays) -> None:
@@ -28,9 +30,12 @@ def atomic_save_npz(path: Path, **arrays) -> None:
     Array-job windows are killed by walltime often enough that a half-written window would otherwise be
     collected as if it were finished."""
     path = Path(path)
-    tmp = path.with_name(path.name + ".tmp.npz")   # keep the .npz suffix: np.savez appends one otherwise
-    np.savez(tmp, **arrays)
-    os.replace(tmp, path)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp.npz")
+    try:
+        np.savez(tmp, **arrays)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 # --- path collective variables -----------------------------------------------------------------
@@ -83,6 +88,19 @@ def window_steps_for(cfg: dict, i: int) -> int:
     return int(per.get(i, per.get(str(i), cfg["window_steps"])))
 
 
+def sampling_strides(cfg: dict, n_steps: int, recording: bool) -> Tuple[int, int, int]:
+    """Resolve independent MBAR, coordinate, and energy event intervals."""
+    record_stride = int(cfg.get("record_stride", 0) or 0) if recording else 0
+    energy_stride = int(cfg.get("energy_stride", 0) or 0) if recording else 0
+    raw_sample = cfg.get("sample_stride")
+    # None preserves legacy behavior: recorded runs sample with each frame, while unrecorded runs cap the
+    # CV series at roughly 2000 samples/window.
+    sample_stride = (record_stride if raw_sample is None and record_stride > 0
+                     else max(1, n_steps // 2000) if raw_sample is None
+                     else int(raw_sample))
+    return sample_stride, record_stride, energy_stride
+
+
 def run_umbrella(engine: MDEngine, cvset: CVSet, string: String, k, fes_kw: dict | None = None,
                  init_states: Optional[List[object]] = None, logger=print, recorder=None,
                  windows: Optional[Sequence[int]] = None, window_dir: Optional[str] = None
@@ -95,9 +113,8 @@ def run_umbrella(engine: MDEngine, cvset: CVSet, string: String, k, fes_kw: dict
     each finished window to its own ``window_<i>.npz`` so a later ``collect`` step can run one MBAR solve
     over the union.
 
-    If ``recorder`` is given and ``fes_kw['record_stride'] > 0``, every ``record_stride`` steps the
-    recorder also stores the energy + CV + coordinates (for TS extraction and committor shooting points);
-    the CV-sampling stride is then aligned to ``record_stride`` so each stop yields one recorded frame."""
+    ``sample_stride`` controls the MBAR CV series independently of coordinate ``record_stride``.
+    ``energy_stride`` is default-off because an OpenMM energy read evaluates the MLIP one extra time."""
     cfg = merged(FES_KW, fes_kw)
     rec_stride = int(cfg.get("record_stride", 0) or 0)
     recording = recorder is not None and rec_stride > 0
@@ -118,16 +135,31 @@ def run_umbrella(engine: MDEngine, cvset: CVSet, string: String, k, fes_kw: dict
         if cfg["window_equil_steps"] > 0:
             engine.run(cfg["window_equil_steps"])
         n_steps = window_steps_for(cfg, i)
-        stride = rec_stride if recording else max(1, n_steps // 2000)   # ~2000 samples/window cap
+        sample_stride, record_stride, energy_stride = sampling_strides(cfg, n_steps, recording)
         zs = []
         steps_done = 0
+        next_sample = min(sample_stride, n_steps)
+        next_record = min(record_stride, n_steps) if record_stride > 0 else None
+        next_energy = min(energy_stride, n_steps) if energy_stride > 0 else None
         while steps_done < n_steps:
-            chunk = min(stride, n_steps - steps_done)   # never overrun the requested window length
+            target = min(x for x in (next_sample, next_record, next_energy) if x is not None)
+            chunk = target - steps_done
             engine.run(chunk)
-            steps_done += chunk
-            zs.append(engine.cv())
-            if recording:
-                recorder.record(engine, window=i)
+            steps_done = target
+            due_sample = next_sample == target
+            due_record = next_record == target
+            due_energy = next_energy == target
+            snapshot = engine.record_observables(include_energy=due_energy)
+            if due_sample:
+                zs.append(np.asarray(snapshot["cv"], float))
+                next_sample = None if target == n_steps else min(target + sample_stride, n_steps)
+            if recording and (due_record or due_energy):
+                recorder.record_snapshot(snapshot, window=i, step=steps_done,
+                                         record_frame=due_record, record_energy=due_energy)
+            if due_record:
+                next_record = None if target == n_steps else min(target + record_stride, n_steps)
+            if due_energy:
+                next_energy = None if target == n_steps else min(target + energy_stride, n_steps)
         samples[i] = np.asarray(zs)
         if window_dir:
             atomic_save_npz(Path(window_dir) / f"window_{i:04d}.npz",
@@ -170,6 +202,7 @@ def _configure_mbar_device(device: str) -> None:
     stack and a large window set. Either way XLA preallocation is OFF (it otherwise grabs ~75 % of VRAM)."""
     import os
     import sys
+    global _MBAR_DEVICE_CONFIGURED
     dev = str(device or "auto").lower()
     if dev not in ("auto", "gpu", "cpu"):
         raise ValueError(f"fes.mbar_device {device!r} must be 'auto', 'gpu', or 'cpu'")
@@ -178,11 +211,15 @@ def _configure_mbar_device(device: str) -> None:
         os.environ["JAX_PLATFORM_NAME"] = "cpu"
     else:                                     # explicit gpu opt-in
         os.environ.pop("JAX_PLATFORM_NAME", None)
-    if "jax" in sys.modules:
+    # A second MBAR call necessarily sees JAX already imported. Warn only when this process did not
+    # previously request the same device through FEScout; repeating the same solve is not a pre-import
+    # configuration error.
+    if "jax" in sys.modules and _MBAR_DEVICE_CONFIGURED != dev:
         warnings.warn(
             f"jax was imported before the MBAR device was set to {dev!r}; the device / no-preallocate "
             "setting may not take effect this process. Set fes.mbar_device before the first MBAR call.",
             stacklevel=2)
+    _MBAR_DEVICE_CONFIGURED = dev
 
 
 def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
@@ -193,7 +230,7 @@ def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
     cfg = merged(FES_KW, fes_kw)
     _configure_mbar_device(cfg["mbar_device"])   # set JAX/XLA env BEFORE pymbar imports jax
     try:
-        from pymbar import FES
+        from pymbar import FES, timeseries
     except Exception as exc:  # pragma: no cover - exercised only without pymbar
         raise ImportError("fes_mbar requires pymbar (pip install pymbar)") from exc
 
@@ -201,6 +238,9 @@ def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
     K = len(samples)
     centers = np.asarray(centers, float)
     k_arr = np.full(len(cvset), float(k)) if np.isscalar(k) else np.asarray(k, float)
+    is_torsion = np.array([c.kind == "torsion" for c in cvset.cvs])
+    samples, series_diag = _decorrelate_umbrella_samples(
+        samples, centers, k_arr, cvset, is_torsion, cfg, timeseries)
 
     z_n = np.concatenate(samples, axis=0)               # (N, nCV)
     N_k = np.array([len(s) for s in samples])
@@ -210,7 +250,6 @@ def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
     # applied by the engine (engines/openmm_nnpmm.py): distance / distance_difference use a harmonic
     # 0.5 k (z-c)^2, but a torsion is restrained periodic-safely as k (1-cos(z-c)) — using the harmonic
     # form for torsion biases would mis-weight every angular window. Branch per CV kind.
-    is_torsion = np.array([c.kind == "torsion" for c in cvset.cvs])
     u_kn = np.zeros((K, N))
     for kk in range(K):
         dz = cvset.diff(z_n, centers[kk])               # (N, nCV), periodic-aware (torsion wrapped)
@@ -221,6 +260,12 @@ def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
     s_n, _ = path_cv(z_n, centers, lam, cvset)
 
     fes = FES(u_kn, N_k, verbose=False)
+    mbar = fes.get_mbar()
+    overlap = mbar.compute_overlap()
+    overlap_matrix = np.asarray(overlap["matrix"], float)
+    adjacent_overlap = (np.minimum(np.diag(overlap_matrix, 1), np.diag(overlap_matrix, -1))
+                        if K > 1 else np.empty(0, float))
+    mbar_neff = np.asarray(mbar.compute_effective_sample_number(), float)
     u_n = np.zeros(N)  # unbiased reference state
     edges = np.linspace(0.0, 1.0, cfg["n_bins_s"] + 1)
     fes.generate_fes(u_n, s_n, fes_type="histogram", histogram_parameters={"bin_edges": edges})
@@ -234,7 +279,14 @@ def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
     res = fes.get_fes(centers_s[pop], reference_point="from-lowest", uncertainty_method="analytical")
     F_s[pop] = res["f_i"] * kT
     dF_s[pop] = res.get("df_i", np.zeros_like(res["f_i"])) * kT
-    out = {"s": centers_s, "F_s": F_s, "dF_s": dF_s, "lambda": lam, "kT": kT}
+    out = {
+        "s": centers_s, "F_s": F_s, "dF_s": dF_s, "lambda": lam, "kT": kT,
+        "populated_s": pop, "overlap_matrix": overlap_matrix,
+        "adjacent_overlap": adjacent_overlap,
+        "overlap_scalar": float(overlap["scalar"]),
+        "mbar_effective_samples": mbar_neff,
+        **series_diag,
+    }
 
     if len(cvset) == 2:  # also a 2D FES in CV space
         try:
@@ -253,11 +305,56 @@ def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
             Fz = np.full((len(gx), len(gy)), np.nan)
             Fz[ii, jj] = r2["f_i"] * kT
             out["F_z"] = Fz
-            out["z_grid"] = (gx, gy)
+            # Numeric 2xN array rather than a tuple so analysis.save_results persists the CV axes with F_z.
+            out["z_grid"] = np.stack([gx, gy], axis=0)
         except Exception as exc:
             # 2D FES is a best-effort extra; surface the reason rather than hide it.
             warnings.warn(f"2D FES histogram failed, returning 1D PMF only: {exc}")
     return out
+
+
+def _decorrelate_umbrella_samples(samples, centers, k_arr, cvset, is_torsion, cfg, timeseries):
+    """Discard transient/correlated samples using each window's restraint-energy time series."""
+    clean, t0s, gs, neffs, n_raw, n_kept = [], [], [], [], [], []
+    for i, raw in enumerate(samples):
+        z = np.asarray(raw, float)
+        if z.ndim != 2 or z.shape[1] != len(cvset) or len(z) == 0:
+            raise ValueError(
+                f"umbrella window {i} samples must have shape (n,{len(cvset)}) with n>0, got {z.shape}")
+        if not np.all(np.isfinite(z)):
+            raise RuntimeError(f"umbrella window {i} contains non-finite CV samples")
+        n_raw.append(len(z))
+        if not cfg.get("decorrelate", True) or len(z) < 3:
+            t0, g, indices = 0, 1.0, np.arange(len(z), dtype=int)
+        else:
+            dz = cvset.diff(z, centers[i])
+            bias = np.where(is_torsion, k_arr * (1.0 - np.cos(dz)), 0.5 * k_arr * dz ** 2)
+            observable = np.sum(bias, axis=1)
+            if float(np.ptp(observable)) <= np.finfo(float).eps:
+                t0, g, indices = 0, 1.0, np.arange(len(z), dtype=int)
+            else:
+                nskip = max(1, len(z) // 100)
+                t0, g, _ = timeseries.detect_equilibration(
+                    observable, fast=True, nskip=nskip)
+                t0, g = int(t0), float(g)
+                indices = np.asarray(timeseries.subsample_correlated_data(
+                    observable[t0:], g=g, fast=True), dtype=int)
+        kept = z[t0:][indices]
+        if len(kept) == 0:
+            raise RuntimeError(
+                f"umbrella window {i} has no samples after equilibration/correlation analysis")
+        clean.append(kept)
+        t0s.append(t0)
+        gs.append(g)
+        neffs.append(float((len(z) - t0) / max(g, 1.0)))
+        n_kept.append(len(kept))
+    return clean, {
+        "timeseries_t0": np.asarray(t0s, int),
+        "timeseries_g": np.asarray(gs, float),
+        "timeseries_neff": np.asarray(neffs, float),
+        "n_samples_raw": np.asarray(n_raw, int),
+        "n_samples_uncorrelated": np.asarray(n_kept, int),
+    }
 
 
 # --- mean-force / TI along the string (secondary) ----------------------------------------------

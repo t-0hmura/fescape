@@ -57,6 +57,7 @@ class SMwSTRunner:
             self.outdir.mkdir(parents=True, exist_ok=True)
         self.log = logger
         self.image_states: List[object] = []
+        self.image_cvs = np.empty((0, len(cvset)), dtype=float)
         self.history: List[IterDiag] = []
     def _assert_optimizable(self) -> None:
         """Refuse to *optimize* a string that cannot move. Checked in run(), NOT in __init__: the umbrella
@@ -82,29 +83,84 @@ class SMwSTRunner:
     # --- initialization: chained restrained equilibration along the linear string ----------------
     def initialize(self, init_positions: np.ndarray) -> None:
         self.engine.set_positions(init_positions)
-        self.engine.minimize(self.sw.get("minimize_steps", 0) or 0)
+        minimize_steps = int(self.sw.get("minimize_steps", 0) or 0)
+        method = str(self.sw.get("initialize_method", "steered_md")).lower()
+        if method not in ("steered_md", "minimize"):
+            raise ValueError(
+                f"swarm.initialize_method={method!r} must be 'steered_md' or 'minimize'")
+        if hasattr(self.engine, "set_force_debug_label"):
+            self.engine.set_force_debug_label("initial")
+        self.engine.minimize(minimize_steps)
         seed = int(self.cfg["seed"])
         states: List[object] = []
+        achieved: List[np.ndarray] = []
         for i, center in enumerate(self.string.images):
-            self.engine.set_restraints(center, self.k)
-            # relax into the restrained CV center BEFORE MD, so applying a restraint far from the current
-            # geometry (e.g. dragging the first image onto its target) doesn't kick the integrator -> NaN
+            if hasattr(self.engine, "set_force_debug_label"):
+                self.engine.set_force_debug_label(f"image_{i:04d}")
             try:
-                self.engine.minimize()
-                self.engine.thermalize(seed + i)
-                if self.sw["equil_steps"] > 0:
-                    self.engine.run(self.sw["equil_steps"])
+                if method == "minimize":
+                    # Historical behavior, retained only for controlled comparisons. A local minimizer cannot
+                    # represent a finite-temperature barrier ensemble and can fall off a barrier-center target.
+                    self.engine.set_restraints(center, self.k)
+                    self.engine.minimize(minimize_steps)
+                    self.engine.thermalize(seed + i)
+                else:
+                    self._steer_restraint(center, seed + i)
+                mean_cv = self._equilibrate_seed(
+                    np.asarray(center, float), int(self.sw["equil_steps"]))
             except Exception as exc:
                 raise RuntimeError(
                     f"image {i} (CV center {np.round(center, 3)}) diverged during the chained "
                     f"equilibration: {exc}. The initial string likely crosses a strained region — check "
                     f"the endpoint/intermediate structures and CV definitions (a high-energy intermediate "
-                    f"forces a strained path), reduce engine.timestep_fs, or raise swarm.minimize_steps."
+                    f"forces a strained path), reduce engine.timestep_fs, increase swarm.steer_steps, "
+                    f"or move the endpoint/window centers closer together."
                 ) from exc
             states.append(self.engine.save_state())  # engine stays here -> next image chains from it
+            achieved.append(mean_cv)
         self.image_states = states
+        self.image_cvs = np.asarray(achieved, float)
         self.log(f"[init] {self.string.n_images} images equilibrated; "
                  f"arc length {self.string.arc_length():.3f}")
+
+    def _steer_restraint(self, center: np.ndarray, seed: int) -> None:
+        """Move the restrained CV target continuously from the current state to ``center`` at finite T."""
+        n_steps = int(self.sw.get("steer_steps", 0) or 0)
+        n_stages = int(self.sw.get("steer_stages", 1) or 1)
+        if n_steps <= 0:
+            raise ValueError("swarm.steer_steps must be positive for initialize_method='steered_md'")
+        if n_stages <= 0 or n_stages > n_steps:
+            raise ValueError(
+                f"swarm.steer_stages must be in [1, steer_steps], got {n_stages} for {n_steps} steps")
+        start = np.asarray(self.engine.cv(), float)
+        delta = self.cvset.diff(np.asarray(center, float), start)
+        self.engine.thermalize(seed)
+        base, remainder = divmod(n_steps, n_stages)
+        for stage in range(1, n_stages + 1):
+            target = start + (stage / n_stages) * delta
+            self.engine.set_restraints(target, self.k)
+            self.engine.run(base + (1 if stage <= remainder else 0))
+        # Keep the exact requested center active during the subsequent equilibration.
+        self.engine.set_restraints(np.asarray(center, float), self.k)
+
+    def _equilibrate_seed(self, center: np.ndarray, n_steps: int) -> np.ndarray:
+        """Equilibrate at one center and return a periodic-aware mean CV, not a noisy final snapshot."""
+        if n_steps <= 0:
+            return np.asarray(self.engine.cv(), float)
+        stride = int(self.sw.get("seed_check_stride", 50) or 0)
+        if stride <= 0:
+            raise ValueError("swarm.seed_check_stride must be positive")
+        sampled = []
+        done = 0
+        while done < n_steps:
+            chunk = min(stride, n_steps - done)
+            self.engine.run(chunk)
+            done += chunk
+            sampled.append(np.asarray(self.engine.cv(), float))
+        # Average wrapped deviations about the requested center so torsions around -pi/+pi do not cancel
+        # to an artificial value near zero.
+        deviation = self.cvset.diff(np.asarray(sampled, float), center)
+        return center + np.mean(deviation, axis=0)
 
     # --- one SMwST iteration ---------------------------------------------------------------------
     def iterate_once(self, it: int) -> IterDiag:

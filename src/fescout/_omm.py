@@ -153,7 +153,7 @@ def select_platform(system, make_integrator, *, candidates, precision, positions
     kernel error also falls back.
 
     OpenMM compiles/loads its CUDA kernel modules on the FIRST force evaluation, not at Context creation, so
-    on a GPU whose driver is older than the toolkit (e.g. yayoi RTX3090 driver 565 vs the CUDA-12.9 stack)
+    on a GPU whose driver is older than the installed CUDA toolkit
     ``CUDA_ERROR_UNSUPPORTED_PTX_VERSION`` fires at the first minimize / integrator.step, AFTER a
     creation-only loop has already committed to CUDA — which crashes the run instead of falling back. The
     ``getState(getEnergy=True)`` probe here forces that kernel load + one force eval inside the ``try``, so
@@ -166,14 +166,15 @@ def select_platform(system, make_integrator, *, candidates, precision, positions
     pure read (non-perturbing) and synchronizes, so an async CUDA launch error surfaces in the probe.
     ``make_integrator`` returns a FRESH integrator per attempt (an integrator binds to one Context)."""
     mm, app, unit = _omm()
-    props_for = {"CUDA": {"CudaPrecision": precision}, "OpenCL": {"OpenCLPrecision": precision}}
+    worker_device = os.environ.get("FESCOUT_OPENMM_DEVICE_INDEX")
     last = None
     for name in candidates:
         ctx = integ = None
         try:
             plat = mm.Platform.getPlatformByName(name)
             integ = make_integrator()
-            ctx = mm.Context(system, integ, plat, props_for.get(name, {}))
+            ctx = mm.Context(system, integ, plat,
+                             _platform_properties(name, precision, worker_device))
             if positions is not None:
                 ctx.setPositions(positions)
             if box is not None:
@@ -187,6 +188,25 @@ def select_platform(system, make_integrator, *, candidates, precision, positions
             del ctx, integ
             continue
     raise RuntimeError(f"no usable OpenMM platform from {candidates}; last error: {last}")
+
+
+def _platform_properties(name: str, precision: str, worker_device=None) -> dict:
+    """OpenMM Context properties, including worker pinning for CUDA and OpenCL.
+
+    A window worker exposes one physical GPU through CUDA_VISIBLE_DEVICES. Both CUDA and NVIDIA OpenCL
+    then enumerate that selected GPU as logical device 0.
+    """
+    if name == "CUDA":
+        props = {"CudaPrecision": precision}
+        if worker_device is not None:
+            props["CudaDeviceIndex"] = "0"
+        return props
+    if name == "OpenCL":
+        props = {"OpenCLPrecision": precision}
+        if worker_device is not None:
+            props["OpenCLDeviceIndex"] = str(worker_device)
+        return props
+    return {}
 
 
 def build_context(system, md_cfg: dict, platform: str = "auto", md_precision: str = "double",

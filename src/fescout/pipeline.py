@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -55,9 +56,19 @@ def _load_manifest(workdir: Path) -> dict:
 def _save_manifest(workdir: Path, man: dict) -> None:
     p = _manifest_file(workdir)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = str(p) + ".tmp"
-    Path(tmp).write_text(json.dumps(man, indent=2, sort_keys=True))
-    os.replace(tmp, p)
+    fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=p.parent)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(man, fh, indent=2, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def _sig(path):
@@ -73,6 +84,17 @@ def _sig(path):
 
 def _hash(obj) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _engine_fingerprint(engine: dict) -> dict:
+    """Return only engine settings that affect the selected Hamiltonian.
+
+    ``embedding`` has one supported value (mechanical), so omit the compatibility setting from the
+    Hamiltonian fingerprint. This also preserves preparation generated before the key was surfaced.
+    """
+    out = dict(engine)
+    out.pop("embedding", None)
+    return out
 
 
 def _expected_fp(cfg: dict, workdir: Path, stage: str, man: dict) -> str:
@@ -102,7 +124,8 @@ def _expected_fp(cfg: dict, workdir: Path, stage: str, man: dict) -> str:
     elif stage == "release":
         parts.update(sub=md.get("release"), md=common_md, eng=common_eng)
     elif stage in ("swarm", "umbrella"):
-        parts.update(eng=eng, smwst=cfg.get("smwst"), swarm=cfg.get("swarm"), fes=cfg.get("fes"),
+        parts.update(eng=_engine_fingerprint(eng), smwst=cfg.get("smwst"),
+                     swarm=cfg.get("swarm"), fes=cfg.get("fes"),
                      cvs=cfg.get("cvs"), ml=cfg.get("ml_region"), k=cfg.get("restraint_force_k"))
         if stage == "swarm":
             parts["inter"] = [_sig(p) for p in (cfg.get("intermediates") or [])]
@@ -136,8 +159,7 @@ def _invalidate(workdir: Path, stages: List[str]) -> None:
     man = _load_manifest(workdir)
     for st in dict.fromkeys(stages):
         for p in _expected(workdir, st):
-            if p.exists():
-                p.unlink()
+            p.unlink(missing_ok=True)
         man.pop(st, None)
     _save_manifest(workdir, man)
 
@@ -242,18 +264,45 @@ def ensure_mm_prep(cfg: dict, workdir: Path, force: bool = False, logger=print) 
 
 
 def run_umbrella_pipeline(cfg: dict, workdir: Path, force: bool = False, do_fes: bool = True,
+                          phase: str = "full", window: Optional[int] = None,
                           logger=print) -> Dict[str, bool]:
     """`fescout umbrella`: MM-prep (shared) then PMF along the user's fixed reaction coordinate."""
     from .stages import umbrella
     wd = Path(workdir)
     wd.mkdir(parents=True, exist_ok=True)
+    if phase not in ("full", "prepare", "window", "collect"):
+        raise ValueError(f"unknown umbrella phase {phase!r}")
+    if phase == "window":
+        if window is None:
+            raise ValueError("umbrella --phase window requires --window K")
+        if not _done(wd, "release", cfg):
+            raise RuntimeError("MM release stage is not current; run umbrella --phase prepare first")
+        # A replacement window makes any prior combined FES and its committor stale immediately, even
+        # though the preparation generation is unchanged.
+        _invalidate(wd, ["umbrella", "committor"])
+        umbrella.run_umbrella_window(cfg, wd, int(window), logger=logger)
+        return {"umbrella": False}
+    if window is not None:
+        raise ValueError("--window is valid only with umbrella --phase window")
+
     ensure_mm_prep(cfg, wd, force, logger)
+    if phase == "prepare":
+        _invalidate(wd, ["umbrella", "committor"])
+        umbrella.prepare_umbrella_method(cfg, wd, logger=logger)
+        return {"umbrella": False}
+    if phase == "collect":
+        _invalidate(wd, ["umbrella", "committor"])
+        umbrella.collect_umbrella_method(cfg, wd, logger=logger)
+        _mark_done(wd, "umbrella", cfg)
+        return {"umbrella": _done(wd, "umbrella", cfg)}
+
     if not force and _done(wd, "umbrella", cfg):
         logger("[skip] umbrella (up to date)")
     else:
         logger("=== umbrella ===")
-        _invalidate(wd, ["umbrella"])          # failure-safe: drop the old sentinel BEFORE rerunning
+        # Failure-safe: a failed estimator attempt must not leave the prior FES or its committor looking
+        # current. The method directory keeps reusable preparation/window payloads; only publications go.
+        _invalidate(wd, ["umbrella", "committor"])
         umbrella.run_umbrella_method(cfg, wd, do_fes=do_fes, logger=logger)
         _mark_done(wd, "umbrella", cfg)         # no-op if --no-fes wrote no FES sentinel
-        _invalidate(wd, ["committor"])          # the committor now validates a stale TS -> invalidate
     return {"umbrella": umbrella.umbrella_output(wd).exists()}

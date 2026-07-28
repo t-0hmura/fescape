@@ -37,6 +37,12 @@ def test_template_is_valid_yaml():
     # the template advertises every required key, so users can fill values in place
     for key in ("topology", "reactant", "product", "ml_region", "cvs"):
         assert key in doc
+    assert doc["engine"]["timestep_fs"] == 0.5
+    assert doc["swarm"]["initialize_method"] == "steered_md"
+    assert doc["swarm"]["seed_max_spacing_fraction"] == 0.5
+    assert doc["fes"]["decorrelate"] is True
+    assert doc["fes"]["min_neighbor_overlap"] == 0.03
+    assert doc["fes"]["require_internal_maximum"] is True
 
 
 def test_template_loads_after_filling_ml_region(tmp_path):

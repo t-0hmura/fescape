@@ -138,6 +138,40 @@ def test_valid_engine_and_sampling_keys_accepted(tmp_path):
     assert cfg["engine"]["charge"] == -2 and cfg["smwst"]["n_images"] == 8
 
 
+def test_seed_initialization_defaults_and_validation(tmp_path):
+    cfg = load_config(_write(tmp_path, _min_cfg()))
+    assert cfg["swarm"]["initialize_method"] == "steered_md"
+    assert cfg["swarm"]["steer_steps"] > 0
+    assert 0 < cfg["swarm"]["seed_max_spacing_fraction"] < 1
+
+    with pytest.raises(ValueError, match="initialize_method"):
+        load_config(_write(tmp_path, _min_cfg(swarm={"initialize_method": "quench"})))
+    with pytest.raises(ValueError, match="steer_stages"):
+        load_config(_write(tmp_path, _min_cfg(
+            swarm={"steer_steps": 10, "steer_stages": 11})))
+    with pytest.raises(ValueError, match="seed_max_spacing_fraction"):
+        load_config(_write(tmp_path, _min_cfg(
+            swarm={"seed_max_spacing_fraction": -0.1})))
+
+
+def test_mbar_acceptance_defaults_and_validation(tmp_path):
+    cfg = load_config(_write(tmp_path, _min_cfg()))
+    assert cfg["fes"]["decorrelate"] is True
+    assert cfg["fes"]["min_effective_samples"] >= 1
+    assert cfg["fes"]["min_neighbor_overlap"] == pytest.approx(0.03)
+    assert cfg["fes"]["require_internal_maximum"] is True
+
+    with pytest.raises(ValueError, match="min_effective_samples"):
+        load_config(_write(tmp_path, _min_cfg(
+            fes={"min_effective_samples": 0})))
+    with pytest.raises(ValueError, match="min_neighbor_overlap"):
+        load_config(_write(tmp_path, _min_cfg(
+            fes={"min_neighbor_overlap": 1.0})))
+    with pytest.raises(ValueError, match="decorrelate"):
+        load_config(_write(tmp_path, _min_cfg(
+            fes={"decorrelate": "yes"})))
+
+
 @pytest.mark.parametrize("cvs", [
     [{"kind": "distance", "atoms": [[0, 1], [2, 3]]}],       # distance wants 1 group
     [{"kind": "distance", "atoms": [[0, 1, 2]]}],            # distance group needs 2 indices
@@ -168,6 +202,18 @@ def test_method_qmmm_accepted(tmp_path):
     assert cfg["engine"]["method"] == "qmmm"
 
 
+def test_embedding_defaults_to_mechanical(tmp_path):
+    cfg = load_config(_write(tmp_path, _min_cfg()))
+    assert cfg["engine"]["embedding"] == "mechanical"
+
+
+def test_nonmechanical_embedding_rejected_at_config_load(tmp_path):
+    with pytest.raises(ValueError, match="embedding"):
+        load_config(_write(tmp_path, _min_cfg(engine={
+            "method": "qmmm", "embedding": "electrostatic",
+        })))
+
+
 def test_method_unknown_rejected(tmp_path):
     with pytest.raises(ValueError, match="method"):
         load_config(_write(tmp_path, _min_cfg(engine={"method": "bogus"})))
@@ -175,7 +221,7 @@ def test_method_unknown_rejected(tmp_path):
 
 def test_mbar_device_defaults_to_auto(tmp_path):
     cfg = load_config(_write(tmp_path, _min_cfg()))
-    assert cfg["fes"]["mbar_device"] == "auto"     # MBAR runs on the GPU by default (no VRAM preallocation)
+    assert cfg["fes"]["mbar_device"] == "auto"     # robust CPU solve; GPU is explicit opt-in
 
 
 @pytest.mark.parametrize("dev", ["gpu", "cpu", "auto"])
@@ -263,3 +309,40 @@ def test_ml_region_non_coordinate_selector_uses_reactant_only(monkeypatch, tmp_p
            "reactant": "r.rst7", "product": "p.rst7"}
     assert C._resolve_ml_region_union(cfg) == [2, 5]
     assert calls == ["r.rst7"]
+
+
+@pytest.mark.parametrize("fes,match", [
+    ({"window_force": 0}, "window_force"),
+    ({"window_force": -10}, "window_force"),
+    ({"window_steps": 0}, "window_steps"),
+    ({"window_equil_steps": -1}, "window_equil_steps"),
+    ({"sample_stride": 0}, "sample_stride"),
+    ({"record_stride": -1}, "record_stride"),
+    ({"energy_stride": -1}, "energy_stride"),
+    ({"record_stride": 0, "energy_stride": 10}, "requires"),
+    ({"window_steps_by_index": [100, 200]}, "must be a map"),
+    ({"window_steps_by_index": {"bad": 100}}, "nonnegative integer"),
+    ({"window_steps_by_index": {2: 100, "2": 200}}, "repeats logical window"),
+    ({"n_bins_s": 2}, "n_bins_s"),
+    ({"pcv_lambda": 0}, "pcv_lambda"),
+])
+def test_fes_step_and_stride_domains_are_validated(tmp_path, fes, match):
+    with pytest.raises(ValueError, match=match):
+        load_config(_write(tmp_path, _min_cfg(fes=fes)))
+
+
+@pytest.mark.parametrize("value", [0, -1, float("nan"), True, "60"])
+def test_seed_restraint_force_must_be_positive_and_finite(tmp_path, value):
+    with pytest.raises(ValueError, match="restraint_force_k"):
+        load_config(_write(tmp_path, _min_cfg(restraint_force_k=value)))
+
+
+@pytest.mark.parametrize("block,value,match", [
+    ("engine", 0, "engine.temperature_K"),
+    ("md", -1, "md.temperature_K"),
+    ("fes", float("nan"), "fes.temperature_K"),
+])
+def test_sampling_temperatures_must_be_positive_and_finite(tmp_path, block, value, match):
+    kwargs = {block: {"temperature_K": value}}
+    with pytest.raises(ValueError, match=match):
+        load_config(_write(tmp_path, _min_cfg(**kwargs)))

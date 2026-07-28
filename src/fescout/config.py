@@ -5,6 +5,7 @@ import os
 import warnings
 from typing import Any, Dict
 
+import numpy as np
 import yaml
 
 from .defaults import (MD_KW, ENGINE_KW, SMWST_KW, SWARM_KW, FES_KW, COMMITTOR_KW,
@@ -204,21 +205,114 @@ def load_config(path: str) -> Dict[str, Any]:
     cfg["swarm"] = deep_merge(SWARM_KW, cfg.get("swarm"))
     cfg["fes"] = deep_merge(FES_KW, raw_fes)
     cfg["committor"] = deep_merge(COMMITTOR_KW, cfg.get("committor"))
-    cfg["restraint_force_k"] = float(cfg.get("restraint_force_k", RESTRAINT_FORCE_K))
+    _seed_force = cfg.get("restraint_force_k", RESTRAINT_FORCE_K)
+    if (isinstance(_seed_force, bool) or not isinstance(_seed_force, (int, float)) or
+            not np.isfinite(_seed_force) or _seed_force <= 0):
+        raise ValueError(
+            f"restraint_force_k must be positive and finite, got {_seed_force!r}.")
+    cfg["restraint_force_k"] = float(_seed_force)
     # MBAR must analyze at the SAME temperature production sampled at. The engine (sampling) temperature
     # is the single source of truth; propagate it to the fes/MBAR block unless the user set it explicitly.
     engine_temp = cfg["engine"]["temperature_K"]
+    md_temp = cfg["md"]["temperature_K"]
+    for _name, _temperature in (
+            ("engine.temperature_K", engine_temp), ("md.temperature_K", md_temp)):
+        if (isinstance(_temperature, bool) or not isinstance(_temperature, (int, float)) or
+                not np.isfinite(_temperature) or _temperature <= 0):
+            raise ValueError(f"{_name} must be positive and finite, got {_temperature!r}.")
     if not (raw_fes and "temperature_K" in raw_fes):
         cfg["fes"]["temperature_K"] = engine_temp
-    elif cfg["fes"]["temperature_K"] != engine_temp:
-        warnings.warn(
-            f"fes.temperature_K ({cfg['fes']['temperature_K']}) != engine.temperature_K ({engine_temp}); "
-            "the PMF will be reweighted at a different temperature than it was sampled at.",
-            stacklevel=2)
+    else:
+        _fes_temp = cfg["fes"]["temperature_K"]
+        if (isinstance(_fes_temp, bool) or not isinstance(_fes_temp, (int, float)) or
+                not np.isfinite(_fes_temp) or _fes_temp <= 0):
+            raise ValueError(f"fes.temperature_K must be positive and finite, got {_fes_temp!r}.")
+        if _fes_temp != engine_temp:
+            warnings.warn(
+                f"fes.temperature_K ({_fes_temp}) != engine.temperature_K ({engine_temp}); "
+                "the PMF will be reweighted at a different temperature than it was sampled at.",
+                stacklevel=2)
     # Fail fast on a bad MBAR device (else the error would surface only at the end-of-run MBAR solve).
     _mbar_dev = str(cfg["fes"].get("mbar_device", "auto")).lower()
     if _mbar_dev not in ("auto", "gpu", "cpu"):
         raise ValueError(f"fes.mbar_device {cfg['fes']['mbar_device']!r} must be 'auto', 'gpu', or 'cpu'.")
+    _steps = cfg["fes"].get("window_steps")
+    _equil = cfg["fes"].get("window_equil_steps")
+    _window_force = cfg["fes"].get("window_force")
+    if (isinstance(_window_force, bool) or not isinstance(_window_force, (int, float)) or
+            not np.isfinite(_window_force) or _window_force <= 0):
+        raise ValueError(
+            f"fes.window_force must be positive and finite, got {_window_force!r}.")
+    if isinstance(_steps, bool) or not isinstance(_steps, int) or _steps <= 0:
+        raise ValueError(f"fes.window_steps must be a positive integer, got {_steps!r}.")
+    if isinstance(_equil, bool) or not isinstance(_equil, int) or _equil < 0:
+        raise ValueError(f"fes.window_equil_steps must be a nonnegative integer, got {_equil!r}.")
+    for _stride in ("sample_stride", "record_stride", "energy_stride"):
+        _value = cfg["fes"].get(_stride)
+        if _value is None and _stride == "sample_stride":
+            continue
+        if isinstance(_value, bool) or not isinstance(_value, int) or _value < 0:
+            raise ValueError(f"fes.{_stride} must be a nonnegative integer"
+                             f"{' or null' if _stride == 'sample_stride' else ''}, got {_value!r}.")
+        if _stride == "sample_stride" and _value == 0:
+            raise ValueError("fes.sample_stride must be positive when explicitly set.")
+    if cfg["fes"]["energy_stride"] > 0 and cfg["fes"]["record_stride"] == 0:
+        raise ValueError("fes.energy_stride requires fes.record_stride > 0 so energy events have a recorder.")
+    _per_window = cfg["fes"].get("window_steps_by_index") or {}
+    if not isinstance(_per_window, dict):
+        raise ValueError("fes.window_steps_by_index must be a map of nonnegative window index to steps.")
+    _seen_indices = set()
+    for _index, _value in _per_window.items():
+        if isinstance(_index, bool) or not (
+                isinstance(_index, int) or
+                isinstance(_index, str) and _index.isdigit()):
+            raise ValueError(
+                f"fes.window_steps_by_index key {_index!r} must be a nonnegative integer.")
+        _normalized_index = int(_index)
+        if _normalized_index in _seen_indices:
+            raise ValueError(
+                f"fes.window_steps_by_index repeats logical window {_normalized_index}.")
+        _seen_indices.add(_normalized_index)
+        if isinstance(_value, bool) or not isinstance(_value, int) or _value <= 0:
+            raise ValueError(f"fes.window_steps_by_index[{_index!r}] must be a positive integer, "
+                             f"got {_value!r}.")
+    _n_bins = cfg["fes"].get("n_bins_s")
+    if isinstance(_n_bins, bool) or not isinstance(_n_bins, int) or _n_bins < 3:
+        raise ValueError(f"fes.n_bins_s must be an integer >= 3, got {_n_bins!r}.")
+    _pcv_lambda = cfg["fes"].get("pcv_lambda")
+    if (_pcv_lambda is not None and
+            (isinstance(_pcv_lambda, bool) or not isinstance(_pcv_lambda, (int, float)) or
+             not np.isfinite(_pcv_lambda) or _pcv_lambda <= 0)):
+        raise ValueError(
+            f"fes.pcv_lambda must be positive and finite or null, got {_pcv_lambda!r}.")
+    if not isinstance(cfg["fes"].get("decorrelate"), bool):
+        raise ValueError("fes.decorrelate must be true or false.")
+    _min_eff = cfg["fes"].get("min_effective_samples")
+    if isinstance(_min_eff, bool) or not isinstance(_min_eff, int) or _min_eff < 1:
+        raise ValueError(f"fes.min_effective_samples must be a positive integer, got {_min_eff!r}.")
+    _min_overlap = cfg["fes"].get("min_neighbor_overlap")
+    if (isinstance(_min_overlap, bool) or not isinstance(_min_overlap, (int, float)) or
+            not np.isfinite(_min_overlap) or not 0 <= _min_overlap < 1):
+        raise ValueError(
+            f"fes.min_neighbor_overlap must be in [0, 1), got {_min_overlap!r}.")
+    if not isinstance(cfg["fes"].get("require_internal_maximum"), bool):
+        raise ValueError("fes.require_internal_maximum must be true or false.")
+    _init_method = str(cfg["swarm"].get("initialize_method", "steered_md")).lower()
+    if _init_method not in ("steered_md", "minimize"):
+        raise ValueError(
+            f"swarm.initialize_method must be 'steered_md' or 'minimize', got {_init_method!r}.")
+    for _name in ("steer_steps", "steer_stages", "seed_check_stride"):
+        _value = cfg["swarm"].get(_name)
+        if isinstance(_value, bool) or not isinstance(_value, int) or _value <= 0:
+            raise ValueError(f"swarm.{_name} must be a positive integer, got {_value!r}.")
+    if cfg["swarm"]["steer_stages"] > cfg["swarm"]["steer_steps"]:
+        raise ValueError("swarm.steer_stages cannot exceed swarm.steer_steps.")
+    _seed_fraction = cfg["swarm"].get("seed_max_spacing_fraction")
+    if (_seed_fraction is not None and
+            (isinstance(_seed_fraction, bool) or not isinstance(_seed_fraction, (int, float)) or
+             not np.isfinite(_seed_fraction) or _seed_fraction < 0)):
+        raise ValueError(
+            "swarm.seed_max_spacing_fraction must be a nonnegative finite number or null.")
     # resolve relative input paths against the config dir
     for key in ("topology", "reactant", "product"):
         if not os.path.isabs(cfg[key]):

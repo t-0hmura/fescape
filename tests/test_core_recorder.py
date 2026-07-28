@@ -2,7 +2,10 @@
 
 MockEngine exposes no 3D coordinates or box, so the recorder writes only the scalar series (npz); the
 DCD path is exercised separately in the OpenMM smoke tests."""
+import builtins
+
 import numpy as np
+import pytest
 
 from fescout.cv import CollectiveVariable, CVSet
 from fescout.engines.mock import MockEngine, double_well
@@ -41,6 +44,23 @@ def test_run_umbrella_records_every_stride(tmp_path):
     fes.run_umbrella(engine, cvset, string, k=20.0, fes_kw=fes_kw, recorder=rec, logger=lambda *_: None)
     assert rec.n_frames == 4 * (50 // 10)         # 4 windows x 5 frames
     assert (np.asarray(rec.window) == np.repeat([0, 1, 2, 3], 5)).all()
+    assert len(rec.energy) == 0                 # energy readback is explicit and default-off
+
+
+def test_sample_record_and_energy_strides_are_independent(tmp_path):
+    engine, cvset = _engine()
+    string = String(np.array([[-1.0]]))
+    rec = TrajectoryRecorder(tmp_path, prefix="events")
+    samples = fes.run_umbrella(
+        engine, cvset, string, k=20.0,
+        fes_kw={"window_steps": 50, "window_equil_steps": 0,
+                "sample_stride": 10, "record_stride": 25, "energy_stride": 20},
+        recorder=rec, logger=lambda *_: None,
+    )
+    assert len(samples[0]) == 5                 # 10,20,30,40,50
+    assert rec.n_frames == 2                    # 25,50
+    assert rec.step == [25, 50]
+    assert rec.energy_step == [20, 40, 50]      # final step is always represented
 
 
 def test_run_umbrella_no_recorder_is_unchanged(tmp_path):
@@ -51,3 +71,23 @@ def test_run_umbrella_no_recorder_is_unchanged(tmp_path):
                                fes_kw={"window_steps": 40, "window_equil_steps": 0},
                                logger=lambda *_: None)
     assert len(samples) == 3 and all(s.shape[1] == 1 for s in samples)
+
+
+def test_coordinate_recording_refuses_slow_scipy_fallback(tmp_path, monkeypatch):
+    class CoordinateEngine:
+        def potential_energy(self): return 0.0
+        def cv(self): return np.array([0.0])
+        def get_positions(self): return np.zeros((2, 3))
+        def get_box(self): return np.eye(3) * 30.0
+
+    real_import = builtins.__import__
+
+    def missing_netcdf4(name, *args, **kwargs):
+        if name == "netCDF4":
+            raise ImportError("blocked by test")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing_netcdf4)
+    rec = TrajectoryRecorder(tmp_path, n_atoms=2, prefix="coords")
+    with pytest.raises(RuntimeError, match="coordinate recording requires netCDF4"):
+        rec.record(CoordinateEngine())

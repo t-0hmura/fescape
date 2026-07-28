@@ -15,13 +15,13 @@ the solvent relaxes under descending harmonic *restraints*; the production/ML/MM
 ## Pipeline
 
 Shared **MM endpoint prep** `minimize → equilibrate → release` (OpenMM, full PME box), then one of three
-reaction free-energy methods. `string` and `umbrella` record energy + structure every `record_stride`
-production steps and extract the TS structure(s) at the PMF barrier; `ts` validates them by committor.
+reaction free-energy methods. `string` and `umbrella` sample MBAR CVs at `sample_stride`, record TS
+structures at `record_stride`, and leave costly energy readback off unless `energy_stride` is set.
 
 | command | what it does |
 |---|---|
 | `fescout string`   | SMwST optimizes the path, then umbrella/MBAR → PMF + TS. Optional `intermediates:` give an initial path through several structures (multi-step). |
-| `fescout umbrella`  | PMF along a **fixed** reaction coordinate you define in CV space (`reaction_path.segments`; one segment = concerted, several = multi-step). No path optimization. |
+| `fescout umbrella`  | PMF along a **fixed** reaction coordinate you define in CV space. `--phase prepare/window/collect` supports one scheduler-array task per window; default `full` is unchanged. |
 | `fescout ts`        | **Committor (pB)** validation of the extracted TS: shoot unbiased trajectories, classify into the R/P basins (`committor.basin_R/basin_P`); `n_shot_points>1` gives the committor distribution. |
 
 See `docs/DESIGN.md`. The MM prep and the FES methods both run on OpenMM, with the SMwST / umbrella-MBAR /
@@ -87,6 +87,25 @@ its fingerprint (the config that affects it + its inputs + its upstream stage) c
 downstream — including the other FES method and the committor, which share the MM prep. Per-stage commands
 (`fescout minimize/equilibrate/release/swarm`) run one stage each and are idempotent unless `--force`.
 
+For scheduler arrays, split a fixed-path umbrella run into one serial preparation, independent
+zero-based window tasks, and one collection pass:
+
+```bash
+fescout umbrella -c system.yaml -w run --phase prepare
+fescout umbrella -c system.yaml -w run --phase window --window "$WINDOW_INDEX"
+fescout umbrella -c system.yaml -w run --phase collect
+```
+
+Each array task must receive exactly one scheduler-visible GPU through `CUDA_VISIBLE_DEVICES` or
+`NVIDIA_VISIBLE_DEVICES`; use `fes.max_workers: 1` and omit `fes.gpu_ids` (or set `[0]`, the visible
+logical device). A window publishes its generation-bound completion marker only after its requested
+steps and payloads finish. Its marker also fingerprints that window's force/equilibration/stride
+protocol, so changing `window_steps_by_index` for one index invalidates only that window while retaining
+the preparation and unaffected windows; changing a global production setting invalidates every affected
+marker. Collection rejects missing, stale, or partial array output. Analysis-only settings such as
+`n_bins_s` reuse the samples. A single-node full run can instead set `fes.max_workers > 1` to fan
+production windows across its visible GPUs.
+
 ### Output
 
 Stages write next to the config. The headline number is the **PMF barrier** printed as
@@ -109,12 +128,20 @@ functional check, not a publishable ΔG‡.
 | `topology` / `reactant` / `product` | MD-ready `parm7` + the two endpoint `rst7` (same topology) |
 | `ml_region` | the reactive region (treated by the MLIP); omit for a pure-`mm` run. A list of 0-based indices, or a selector: `{amber_mask}` / `{residues}` / `{ligand: true}` (the substrate) / `{resname: [...]}` / `{within: X, of: <selector>}` (pocket) / `{model_pdb: ml.pdb}`. Add `exclude_backbone: true` to keep only side chains — see **ML region** below |
 | `cvs` | collective variables (`distance` / `distance_difference` / `torsion`) |
-| `restraint_force_k` | CV restraint force constant (kcal/mol per CV-unit²) |
+| `restraint_force_k` | string/swarm and finite-temperature seed-preparation restraint (kcal/mol per CV-unit²) |
 | `md.*` | MM prep — `minimize` / `equilibrate` (NVT→NPT descending restraints) / `release` |
 | `md.freeze_ml_region` | freeze the reactive region (mass 0) through **all** of MM prep so only the solvent relaxes (default `true`); pure-MM prep would otherwise collapse a not-yet-formed bond to the MM equilibrium length. `false` uses a soft `md.ml_restraint_k` restraint instead |
 | `md.restraints` | optional distance restraints during MM prep — `[{atoms: [i,j], k, r0?}]`; `r0` defaults to each endpoint's own input distance |
-| `engine` | `mlip` (`mace`\|`uma`\|`orb`\|`mm`), `ml_model`, `charge`/`spin` (ML-region total), `precision`, `md_precision`, `platform`, `temperature_K` — see **Backends** below |
-| `smwst` / `swarm` / `fes` | string-method / swarm / umbrella-MBAR sampling parameters |
+| `engine` | `mlip` (`mace`\|`uma`\|`orb`\|`mm`), `method` (`oniom`\|`qmmm`), `embedding` (`mechanical`), `ml_model`, `charge`/`spin` (ML-region total), `precision`, `mlip_compile`, `md_precision`, `platform`, `temperature_K` — see **Backends** below |
+| `swarm.initialize_method` | seed preparation; default `steered_md`, while `minimize` is an explicit legacy comparison mode |
+| `swarm.steer_steps` / `steer_stages` | finite-temperature target ramp before exact-center seed equilibration |
+| `swarm.seed_check_stride` / `seed_max_spacing_fraction` | achieved-CV measurement cadence and maximum error as a fraction of local window spacing |
+| `fes.window_force` | production umbrella force constant; calibrated separately from seed preparation |
+| `fes.window_steps_by_index` | optional `{window_index: steps}` overrides for extending only deficient windows |
+| `fes.decorrelate` / `min_effective_samples` | discard equilibration/correlation and require independent support per window |
+| `fes.min_neighbor_overlap` | minimum of both directions of each first off-diagonal MBAR overlap pair |
+| `fes.require_internal_maximum` | require every reaction segment's PMF to turn over before its sampled endpoint |
+| `smwst` / `swarm` / `fes` | remaining string-method / swarm / umbrella-MBAR sampling parameters |
 | `reaction_path.segments` | `umbrella`: fixed CV-space path (`from_cv`/`to_cv`/`n_windows`) |
 | `intermediates` | `string`: optional initial-path structures (same topology) |
 | `committor.basin_R/basin_P` | `ts`: CV-space basin predicates + `n_shots` / `n_shot_points` / `max_steps` |
@@ -128,6 +155,10 @@ Every ML backend is built as an energy+forces ASE calculator and driven inside t
 through fescout's own per-step `openmm.PythonForce`. The model families are the **OMol25-domain** foundation MLIPs, so a
 charged active site (e.g. the −2 chorismate or +1 SAM) is *in domain* — set `engine.charge`/`engine.spin`
 to the ML region's total charge and multiplicity (the model reads them each step via `atoms.info`).
+
+The default `method: oniom, embedding: mechanical` is evaluated through symbolic MM cancellation, avoiding
+the large intermediate `MM(real) − MM(model)` forces of literal subtractive ONIOM. `method: qmmm` exposes the
+equivalent additive mechanical form. Mechanical embedding is the only supported embedding mode.
 
 | `mlip` | library | default `ml_model` (selectable) | default `precision` |
 |---|---|---|---|
@@ -195,11 +226,15 @@ Keep `engine.md_precision: auto` (= `double` for an ML/MM run): mixed/single Ope
 ML/MM MD. fescout is idempotent, so if a stage is interrupted (e.g. a transient OpenCL crash) just re-run —
 completed stages are skipped by the fingerprint manifest.
 
-Everything runs on the GPU by default (the MLIP on torch-CUDA, the MBAR/PMF solve on JAX). On a **small**
-GPU (≈8 GB) the JAX/cuSolver allocation for MBAR can contend with the MLIP's torch context and OOM mid-FES
-(`CUDA_ERROR_OUT_OF_MEMORY` in `gpusolverDnCreate`); the MBAR solve is tiny, so if you hit that on a
-memory-constrained card, export `JAX_PLATFORMS=cpu` to move just the solve onto the CPU (the MD stays on the
-GPU). A cluster GPU (≥24 GB) needs none of this.
+MLIP dynamics use the selected accelerator. MBAR/PMF uses CPU by default (`fes.mbar_device: auto`) because
+the solve is small and this avoids CUDA-driver and MLIP-VRAM contention at finalization. Set
+`fes.mbar_device: gpu` only on a validated CUDA/JAX stack; XLA preallocation is disabled for that opt-in
+path.
+
+MBAR finalization is fail-closed. It writes no `fes.npz` or TS artifact when any window has too few
+decorrelated samples, either direction of a neighboring overlap pair is below the configured threshold,
+the populated PMF contains an internal hole, or a declared reaction segment still peaks at its endpoint.
+Extend/refine the failing windows or path and collect again; do not weaken the gate to preserve a barrier.
 
 **Input must be MD-ready.** fescout equilibrates each endpoint by assigning velocities directly at
 `temperature_K` (no slow heat ramp), which a *pre-equilibrated* box tolerates but a **raw** one (straight

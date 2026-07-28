@@ -1,9 +1,9 @@
 """Trajectory + energy recording for production sampling (string / umbrella).
 
 Every ``record_stride`` MD steps this records the full atomic coordinates (streamed to an AMBER NetCDF
-trajectory, so memory stays flat over long runs) plus a scalar series (potential energy, CV vector,
-window index) to a compact ``.npz``. Together they feed (a) TS-structure extraction at the PMF barrier
-and (b) the committor shooting ensemble.
+trajectory, so memory stays flat over long runs) plus CV/window/step scalars. Optional energy events are
+stored separately because reading OpenMM energy triggers an extra MLIP evaluation. Together they feed
+(a) TS-structure extraction at the PMF barrier and (b) the committor shooting ensemble.
 
 AMBER NetCDF is used (via ParmEd) rather than DCD because the rest of the toolchain is AMBER-based:
 ParmEd reads the trajectory straight back (``prmtop`` + ``.nc``) for single-frame TS extraction, and it
@@ -42,34 +42,86 @@ class TrajectoryRecorder:
         self.npz_path = self.outdir / f"{prefix}.npz"
         self._traj = None
         self.energy: List[float] = []
+        self.energy_step: List[int] = []
+        self.energy_window: List[int] = []
         self.cv: List[np.ndarray] = []
+        self.step: List[int] = []
         self.window: List[int] = []
         self.n_frames = 0
 
-    def record(self, engine, window: int = -1) -> None:
-        """Append one frame: energy + CV + window (always), coordinates (when 3D coords + box exist)."""
-        self.energy.append(float(engine.potential_energy()))
-        self.cv.append(np.asarray(engine.cv(), float))
-        self.window.append(int(window))
-        pos = np.asarray(engine.get_positions(), float)
-        box = engine.get_box()
-        if self.n_atoms and pos.ndim == 2 and pos.shape[1] == 3 and box is not None:
-            self._write_frame(pos, np.asarray(box, float))
-        self.n_frames += 1
+    def record(self, engine, window: int = -1, step: Optional[int] = None,
+               include_energy: bool = True) -> None:
+        """Backward-compatible one-frame recording entry point."""
+        if hasattr(engine, "record_observables"):
+            snapshot = engine.record_observables(include_energy=include_energy)
+        else:
+            snapshot = {
+                "positions": np.asarray(engine.get_positions(), float),
+                "box": engine.get_box(),
+                "cv": np.asarray(engine.cv(), float),
+                "energy": float(engine.potential_energy()) if include_energy else None,
+            }
+        self.record_snapshot(snapshot, window=window, step=step, record_frame=True,
+                             record_energy=include_energy)
 
-    def _write_frame(self, pos_ang: np.ndarray, box_ang: np.ndarray) -> None:
-        from parmed.amber import NetCDFTraj
+    def record_snapshot(self, snapshot: dict, *, window: int = -1, step: Optional[int] = None,
+                        record_frame: bool = True, record_energy: bool = False) -> None:
+        """Consume one already-read state for any due coordinate and/or energy event."""
+        step_i = int(self.n_frames if step is None else step)
+        if record_frame:
+            self.cv.append(np.asarray(snapshot["cv"], float))
+            self.step.append(step_i)
+            self.window.append(int(window))
+            pos = np.asarray(snapshot["positions"], float)
+            box = snapshot.get("box")
+            if self.n_atoms and pos.ndim == 2 and pos.shape[1] == 3 and box is not None:
+                self._write_frame(pos, np.asarray(box, float), step_i)
+            self.n_frames += 1
+        if record_energy:
+            energy = snapshot.get("energy")
+            if energy is None:
+                raise ValueError("record_energy=True requires a snapshot containing energy")
+            self.energy.append(float(energy))
+            self.energy_step.append(step_i)
+            self.energy_window.append(int(window))
+
+    def _write_frame(self, pos_ang: np.ndarray, box_ang: np.ndarray, step: int) -> None:
         if self._traj is None:
+            try:
+                import netCDF4  # noqa: F401
+            except ImportError as exc:
+                raise RuntimeError(
+                    "coordinate recording requires netCDF4; ParmEd's scipy fallback is too slow for "
+                    "production FES trajectories. Update the conda environment from environment.yml "
+                    "(or environment-uma.yml) before running with fes.record_stride > 0."
+                ) from exc
+            from parmed.amber import NetCDFTraj
             self._traj = NetCDFTraj.open_new(str(self.nc_path), self.n_atoms, box=True)
-        self._traj.add_coordinates(pos_ang)
-        self._traj.add_box(box6_from_vectors(box_ang))
+        # ParmEd flushes after each add_coordinates/add_box call. Write through its netCDF4 handle and
+        # flush once at close, avoiding two synchronous filesystem flushes per recorded frame.
+        frame = self.n_frames
+        box6 = box6_from_vectors(box_ang)
+        nc = self._traj._ncfile
+        nc.variables["coordinates"][frame] = np.asarray(pos_ang, dtype=np.float32)
+        nc.variables["cell_lengths"][frame] = np.asarray(box6[:3], float)
+        nc.variables["cell_angles"][frame] = np.asarray(box6[3:], float)
+        nc.variables["time"][frame] = float(step) * self.dt_ps
 
     def close(self) -> dict:
         """Flush the scalar series to npz, close the trajectory, and report what was written."""
         if self._traj is not None:
             self._traj.close()
         cv = np.asarray(self.cv, float) if self.cv else np.zeros((0, 0))
-        np.savez(self.npz_path, energy=np.asarray(self.energy, float), cv=cv,
-                 window=np.asarray(self.window, int))
+        from .fes import atomic_save_npz
+        atomic_save_npz(
+            self.npz_path,
+            energy=np.asarray(self.energy, float),
+            energy_step=np.asarray(self.energy_step, int),
+            energy_window=np.asarray(self.energy_window, int),
+            cv=cv,
+            step=np.asarray(self.step, int),
+            window=np.asarray(self.window, int),
+        )
         return {"nc": str(self.nc_path) if self._traj is not None else None,
-                "npz": str(self.npz_path), "n_frames": self.n_frames}
+                "npz": str(self.npz_path), "n_frames": self.n_frames,
+                "n_energy": len(self.energy)}

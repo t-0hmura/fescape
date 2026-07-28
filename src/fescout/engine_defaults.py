@@ -29,14 +29,26 @@ SWARM_KW: Dict[str, Any] = {
     "equil_steps": 1000,     # restrained equilibration steps per image per iteration (~2 ps at 2 fs)
     "drift_clip": None,      # optional max |drift| per CV (Å/rad) to reject blown-up swarms; None = off
     "minimize_steps": 0,     # initial energy-minimize before the chained string equilibration; 0 => engine default
+    # Window/string seeds must not be created by minimizing directly at a barrier top: the 0 K optimizer
+    # falls into either basin. Move the restraint center gradually under finite-temperature dynamics, then
+    # equilibrate at the final center. ``minimize`` retains the historical path as an explicit opt-in.
+    "initialize_method": "steered_md",  # "steered_md" | "minimize"
+    "steer_steps": 2000,     # total restrained MD steps while moving from the current CV to the next center
+    "steer_stages": 20,      # piecewise-linear target updates during those steps
+    "seed_check_stride": 50, # average CV placement over final restrained equilibration at this cadence
+    # Fixed-path umbrella preparation rejects a seed that lands more than this fraction of its local
+    # neighbor spacing from its requested center. <=0 or None disables the gate for controlled legacy use.
+    "seed_max_spacing_fraction": 0.5,
 }
 
 # --- MD engine (OpenMM NNP/MM) -----------------------------------------------------------------
 ENGINE_KW: Dict[str, Any] = {
     "backend": "openmm",
-    "mlip": "uma",
-    "method": "oniom",     # "oniom" (subtractive, default) | "qmmm" (additive mechanical embedding)          # "mace" | "uma" | "orb" | "mm"  (mm = pure MM, no ML potential; the ML backends
-                             # all run through fescout's own per-step PythonForce — see fescout.mlmm)
+    "mlip": "uma",          # "mace" | "uma" | "orb" | "mm" (pure MM, no ML potential); ML backends
+                            # run through fescout's per-step PythonForce — see fescout.mlmm.
+    "method": "oniom",     # "oniom" (symbolically cancelled subtractive form, default) |
+                           # "qmmm" (equivalent additive mechanical-embedding form)
+    "embedding": "mechanical",  # only supported embedding; retained as an explicit compatibility setting
     "ml_model": None,        # backend model name; None => backend default (MACE-OMOL-0 / uma-s-1p2 /
                              # orb_v3_conservative_omol). See fescout.backends.DEFAULT_MODEL.
     "charge": "auto",        # ML-region TOTAL charge. "auto" derives the integer charge from the
@@ -47,6 +59,8 @@ ENGINE_KW: Dict[str, Any] = {
     "task": "omol",          # UMA task head
     "precision": "auto",     # MLIP MODEL precision: "auto" | "fp32" | "fp64". auto => fp32 for all backends
                              # (fescout runs MD, not a Hessian; ~1.6-2.3x faster — fescout.backends.DEFAULT_PRECISION).
+    "mlip_compile": False,   # opt in to the backend's supported torch compilation path. Keep off until a
+                             # representative GPU benchmark proves warm-step speedup after cold compile cost.
     "md_precision": "auto",  # OpenMM PLATFORM precision: "auto" | "double" | "mixed" | "single". auto =>
                              # double for ML/MM (mixed/single NaNs the ML/MM MD), mixed for a pure mm run.
     "device": "auto",        # "auto" | "cuda" | "cpu" (MLIP torch device)
@@ -65,11 +79,10 @@ ENGINE_KW: Dict[str, Any] = {
     "constraints": "None",   # OpenMM constraint preset. "None" is the ONLY correct value for an ML/MM run:
                              # a holonomic constraint is a per-step geometric PROJECTION, not an energy term,
                              # so a constrained X-H inside the ML region can never break no matter what the
-                             # MLIP (or a restraint of any force constant) says. The default `method: oniom`
-                             # uses the full MM system unchanged, so such constraints survive into production.
-                             # createSystem also DROPS the matching HarmonicBondForce term for every bond it
-                             # constrains, while E_MM^model is built unconstrained -> the ONIOM subtraction
-                             # stops matching. Mirrors mlmm_toolkit (MLMMCalculator / hessian_ff).
+                             # MLIP (or a restraint of any force constant) says. createSystem also DROPS the
+                             # matching HarmonicBondForce term for every constrained bond, so constraints must
+                             # be rejected before the symbolic model-MM cancellation. Mirrors mlmm_toolkit
+                             # (MLMMCalculator / hessian_ff).
     "rigid_water": True,     # SETTLE on BULK solvent only. OPC/TIP3P/TIP4P are parameterized AS rigid
                              # models, so flexing them under the prmtop's incidental bond/angle terms gives
                              # an unvalidated water model and moves the 4-point virtual site. Any water that
@@ -89,10 +102,17 @@ FES_KW: Dict[str, Any] = {
     "pcv_lambda": None,      # path-CV smoothing lambda; None => auto = 1/(mean inter-image dist)^2
     "n_bins_s": 50,          # bins along the path progress coordinate s in [0,1]
     "temperature_K": 300.0,
-    "record_stride": 0,      # if >0 (and a recorder is supplied), record energy+CV+coords every N steps
-    "mbar_device": "auto",   # MBAR (pymbar/JAX) solve device: "auto"/"gpu" run on the GPU (fast), "cpu" forces
-                             # the CPU. GPU runs WITHOUT XLA's default ~75%-VRAM preallocation, so it coexists
-                             # with the resident MLIP instead of OOM-ing at the end of a run.
+    "record_stride": 0,      # if >0 (and a recorder is supplied), record CV+coords every N steps
+    "sample_stride": None,   # MBAR CV sampling interval; None keeps the legacy ~2000 samples/window policy
+    "energy_stride": 0,      # energy readback triggers another PythonForce/MLIP evaluation; 0 disables it
+    "mbar_device": "auto",   # MBAR (pymbar/JAX) solve device: "auto"/"cpu" use the robust CPU path;
+                             # "gpu" is explicit opt-in. GPU runs without XLA's default ~75%-VRAM
+                             # preallocation so it can coexist with a resident MLIP.
+    "decorrelate": True,     # detect the equilibrated production region from the restraint-energy series,
+                             # then subsample correlated frames before MBAR (required for valid uncertainty)
+    "min_effective_samples": 50,  # minimum decorrelated samples retained in every window
+    "min_neighbor_overlap": 0.03, # minimum in BOTH first off-diagonals of the MBAR overlap matrix
+    "require_internal_maximum": True,  # each declared reaction segment must turn over before its endpoint
     # --- per-window parallelism (production sampling only; MM prep + chained init stay serial) ---
     "max_workers": 1,        # concurrent window-worker SUBPROCESSES in THIS job. 1 = the serial in-process
                              # loop (default; unchanged). >1 fans the independent windows out over GPUs.
