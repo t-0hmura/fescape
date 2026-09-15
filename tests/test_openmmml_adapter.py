@@ -32,6 +32,18 @@ class QuadraticCalculator(Calculator):
         }
 
 
+class PairCalculator(Calculator):
+    """Translation-invariant analytic model, including all ML/cap pairs."""
+    implemented_properties = ["energy", "forces"]
+
+    def calculate(self, atoms=None, properties=("energy", "forces"), system_changes=all_changes):
+        super().calculate(atoms, properties, system_changes)
+        positions = self.atoms.positions
+        delta = positions[:, None, :]-positions[None, :, :]
+        self.results = {"energy": 0.25*np.sum(delta**2),
+                        "forces": -np.sum(delta, axis=1)}
+
+
 def electrostatics(charges, periodic):
     system = mm.System()
     force = mm.NonbondedForce()
@@ -153,6 +165,28 @@ def test_fixed_distance_cap_force_matches_finite_difference():
         ep = evaluate(mixed, plus)[0]
         em = evaluate(mixed, minus)[0]
         assert forces[particle, axis] == pytest.approx(-(ep-em)/(2*step), rel=2e-6, abs=2e-4)
+
+
+@pytest.mark.parametrize("skew", [False, True])
+def test_default_isolated_coimage_is_invariant_to_component_lattice_translations(skew):
+    topology, system, positions, _, _ = fixture_system(2, True)
+    box = np.array([[2.5, 0, 0], [0.3 if skew else 0, 2.4, 0],
+                    [0.1 if skew else 0, 0.2 if skew else 0, 2.3]])
+    system.setDefaultPeriodicBoxVectors(*(mm.Vec3(*row) for row in box))
+    topology.setPeriodicBoxVectors(system.getDefaultPeriodicBoxVectors())
+    result = create_mixed_system(topology, system, [0, 1], PairCalculator(), implementation="backport")
+    assert result["provenance"]["ml_pbc"] is False
+    assert result["provenance"]["image_convention"].startswith("selected-component")
+    original_positions = positions.copy()
+    original = evaluate(result["system"], np.vstack([positions, np.zeros((2, 3))]))
+    moved = positions.copy()
+    # Translate both the ML and MM parent so native LocalCoordinatesSite still
+    # sees a continuous boundary bond. The attached cap must be coimaged too.
+    moved[[1, 3]] += box[1]-box[2]
+    translated = evaluate(result["system"], np.vstack([moved, np.zeros((2, 3))]))
+    assert translated[0] == pytest.approx(original[0], abs=1e-6)
+    np.testing.assert_allclose(translated[1][:4], original[1][:4], atol=1e-5)
+    np.testing.assert_array_equal(positions, original_positions)
 
 
 def test_backport_keeps_boundary_bond_and_removes_upstream_capped_angles():

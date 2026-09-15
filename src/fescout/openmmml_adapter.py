@@ -156,6 +156,25 @@ class _ASEPotential:
         system.addForce(force)
 
 
+class _CoimageSelected:
+    """Cache real-ML/cap connectivity for the isolated model's image rule."""
+
+    def __init__(self, topology, selected, links):
+        from .geometry import MoleculeGraph
+
+        local = {global_index: index for index, global_index in enumerate(selected)}
+        self.bonds = [(local[a.index], local[b.index]) for a, b in topology.bonds()
+                      if a.index in local and b.index in local]
+        self.bonds.extend((local[ml], len(selected)+cap) for cap, (ml, _) in enumerate(links))
+        self.selected = tuple(range(len(selected)+len(links)))
+        self.graph = MoleculeGraph(len(self.selected), self.bonds)
+
+    def __call__(self, positions, box):
+        from .geometry import coimage_selection
+
+        return coimage_selection(positions, self.selected, self.bonds, box, graph=self.graph)
+
+
 def _potential(impl):
     from openmmml import MLPotential
 
@@ -182,6 +201,8 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
     vectors: returned forces are unchanged by such a transformation.  Molecular
     boundary parents must already be in one continuous image before OpenMM
     computes its LocalCoordinatesSite positions.  Input objects are not mutated.
+    Periodic isolated ML models use FEScout's selected-component coimaging rule
+    by default, with each cap attached to its ML parent in the imaging graph.
     """
     import openmm
     from ._vendor.openmmml.mechanicalembedding import MechanicalEmbedding
@@ -211,6 +232,8 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
     use_native = implementation != "backport" and not reasons
     periodic = bool(mm_system.usesPeriodicBoundaryConditions())
     ml_pbc = periodic and ml_long_range
+    if coordinate_transform is None and periodic and not ml_long_range:
+        coordinate_transform = _CoimageSelected(topology, selected, links)
     impl = _ASEPotential(calculator, charge, spin, periodic, ml_pbc, coordinate_transform)
     args = dict(mlLongRange=ml_long_range)
     if link_atom_distances is not None:
@@ -238,6 +261,10 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
         ml_long_range=ml_long_range, ml_pbc=ml_pbc,
         mm_ml_image_electrostatics="subtracted" if ml_pbc else "retained",
         coordinate_transform=coordinate_transform is not None,
+        image_convention=("selected-component coimage with cap-parent bonds"
+                          if isinstance(coordinate_transform, _CoimageSelected) else
+                          "caller-supplied lattice translations" if coordinate_transform is not None else
+                          "periodic ASE" if ml_pbc else "input molecular image"),
         fallback_reasons=reasons if not use_native else [],
         forced_backport=implementation == "backport",
         ase_bridge="fescout per-instance ASE adapter",

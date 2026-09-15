@@ -41,6 +41,10 @@ transfers the live periodic cell, and sets ASE PBC independently of OpenMM PBC.
 The optional coordinate transform must consist of locally constant lattice-vector
 translations; no general coordinate transformation or derivative is inferred.
 Charge and spin multiplicity use FEScout's existing ASE info convention.
+Periodic isolated models automatically coimage selected components using cached
+ML--ML and cap--parent connectivity. The periodic long-range path leaves ASE
+coordinates periodic. Molecular boundary parents must be made whole by the caller
+before OpenMM computes native link-site coordinates.
 
 Native selection tests for the public embedding/returnInfo API, the required
 PythonForce subset API and the pinned upstream's OpenMM >=8.6.1 minimum. Systems
