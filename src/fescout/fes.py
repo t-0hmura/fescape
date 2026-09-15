@@ -88,6 +88,48 @@ def window_steps_for(cfg: dict, i: int) -> int:
     return int(per.get(i, per.get(str(i), cfg["window_steps"])))
 
 
+def window_force_for(cfg: dict, i: int, n_cv: int | None = None, *, default=None):
+    """Resolve one window's positive scalar or per-CV force constants.
+
+    ``window_force_by_index`` overrides the global ``window_force``. The optional
+    ``default`` is the explicit ``k`` argument of the low-level sampling/MBAR API.
+    With ``n_cv`` supplied, the result always has shape ``(n_cv,)``. Without it,
+    return a scalar or 1D vector for protocol metadata. A 1D vector always means
+    CV components, never window indices; per-window variation requires the map.
+    """
+    per = cfg.get("window_force_by_index") or {}
+    fallback = cfg.get("window_force", FES_KW["window_force"]) if default is None else default
+    value = per.get(i, per.get(str(i), fallback))
+    force = np.asarray(value, dtype=float)
+    if (force.ndim > 1 or force.size == 0 or not np.all(np.isfinite(force))
+            or np.any(force <= 0)):
+        raise ValueError(f"umbrella window {i} force must be a positive finite scalar or nCV vector")
+    if n_cv is None:
+        return float(force) if force.ndim == 0 else force.copy()
+    if force.ndim == 0:
+        return np.full(n_cv, float(force))
+    if force.shape != (n_cv,):
+        raise ValueError(
+            f"umbrella window {i} force has shape {force.shape}; expected scalar or ({n_cv},) per-CV vector")
+    return force.copy()
+
+
+def window_force_table(cfg: dict, n_windows: int, n_cv: int, *, default=None) -> np.ndarray:
+    """Return the unambiguous ``(n_windows, n_cv)`` restraint table for a path."""
+    for key in cfg.get("window_force_by_index") or {}:
+        if not 0 <= int(key) < n_windows:
+            raise ValueError(f"window_force_by_index index {key} out of range for {n_windows} windows")
+    return np.asarray([window_force_for(cfg, i, n_cv, default=default) for i in range(n_windows)])
+
+
+def umbrella_bias_energy(z: np.ndarray, center: np.ndarray, force: np.ndarray, cvset: CVSet
+                         ) -> np.ndarray:
+    """Bias energy in kcal/mol, matching harmonic and cosine engine restraints."""
+    dz = cvset.diff(z, center)
+    torsion = np.asarray([cv.kind == "torsion" for cv in cvset.cvs])
+    return np.sum(np.where(torsion, force * (1.0 - np.cos(dz)), 0.5 * force * dz ** 2), axis=-1)
+
+
 def sampling_strides(cfg: dict, n_steps: int, recording: bool) -> Tuple[int, int, int]:
     """Resolve independent MBAR, coordinate, and energy event intervals."""
     record_stride = int(cfg.get("record_stride", 0) or 0) if recording else 0
@@ -119,6 +161,7 @@ def run_umbrella(engine: MDEngine, cvset: CVSet, string: String, k, fes_kw: dict
     rec_stride = int(cfg.get("record_stride", 0) or 0)
     recording = recorder is not None and rec_stride > 0
     M = len(string.images)
+    forces = window_force_table(cfg, M, len(cvset), default=k)
     todo = list(range(M)) if windows is None else [int(w) for w in windows]
     bad = [w for w in todo if not 0 <= w < M]
     if bad:
@@ -130,7 +173,7 @@ def run_umbrella(engine: MDEngine, cvset: CVSet, string: String, k, fes_kw: dict
         center = string.images[i]
         if init_states:
             engine.load_state(init_states[i])
-        engine.set_restraints(center, k)
+        engine.set_restraints(center, forces[i])
         engine.thermalize(20240601 + i)
         if cfg["window_equil_steps"] > 0:
             engine.run(cfg["window_equil_steps"])
@@ -162,9 +205,12 @@ def run_umbrella(engine: MDEngine, cvset: CVSet, string: String, k, fes_kw: dict
                 next_energy = None if target == n_steps else min(target + energy_stride, n_steps)
         samples[i] = np.asarray(zs)
         if window_dir:
+            from .parallel import window_sampling_fingerprint
             atomic_save_npz(Path(window_dir) / f"window_{i:04d}.npz",
                             samples=samples[i], center=np.asarray(center, float),
-                            n_steps=np.asarray(n_steps))
+                            n_steps=np.asarray(n_steps), force_constants=forces[i],
+                            sampling_fingerprint=np.asarray(window_sampling_fingerprint(
+                                {**cfg, "window_force": k}, i)))
         logger(f"[umbrella {i:3d}] center={np.round(center,3)} nsamp={len(zs)} steps={n_steps}")
     return samples
 
@@ -226,7 +272,9 @@ def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
              fes_kw: dict | None = None, lam: float | None = None) -> dict:
     """PMF(s) (and 2D F(z) if nCV==2) from umbrella samples via pymbar.
 
-    samples[k]: (n_k, nCV) CV samples from window k restrained at centers[k] with force k (per CV)."""
+    ``k`` is the global scalar or per-CV default. Per-window overrides from
+    ``fes_kw.window_force_by_index`` are identical to those used by run_umbrella.
+    """
     cfg = merged(FES_KW, fes_kw)
     _configure_mbar_device(cfg["mbar_device"])   # set JAX/XLA env BEFORE pymbar imports jax
     try:
@@ -237,10 +285,11 @@ def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
     kT = KB_KCAL * cfg["temperature_K"]
     K = len(samples)
     centers = np.asarray(centers, float)
-    k_arr = np.full(len(cvset), float(k)) if np.isscalar(k) else np.asarray(k, float)
-    is_torsion = np.array([c.kind == "torsion" for c in cvset.cvs])
+    if centers.shape != (K, len(cvset)):
+        raise ValueError(f"centers must have shape ({K}, {len(cvset)}), got {centers.shape}")
+    forces = window_force_table(cfg, K, len(cvset), default=k)
     samples, series_diag = _decorrelate_umbrella_samples(
-        samples, centers, k_arr, cvset, is_torsion, cfg, timeseries)
+        samples, centers, forces, cvset, cfg, timeseries)
 
     z_n = np.concatenate(samples, axis=0)               # (N, nCV)
     N_k = np.array([len(s) for s in samples])
@@ -252,9 +301,7 @@ def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
     # form for torsion biases would mis-weight every angular window. Branch per CV kind.
     u_kn = np.zeros((K, N))
     for kk in range(K):
-        dz = cvset.diff(z_n, centers[kk])               # (N, nCV), periodic-aware (torsion wrapped)
-        bias = np.where(is_torsion, k_arr * (1.0 - np.cos(dz)), 0.5 * k_arr * dz ** 2)
-        u_kn[kk] = np.sum(bias, axis=1) / kT
+        u_kn[kk] = umbrella_bias_energy(z_n, centers[kk], forces[kk], cvset) / kT
 
     lam = lam if lam is not None else (cfg["pcv_lambda"] or auto_lambda(String(centers, cvset.periods)))
     s_n, _ = path_cv(z_n, centers, lam, cvset)
@@ -285,6 +332,7 @@ def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
         "adjacent_overlap": adjacent_overlap,
         "overlap_scalar": float(overlap["scalar"]),
         "mbar_effective_samples": mbar_neff,
+        "window_force_constants": forces,
         **series_diag,
     }
 
@@ -313,7 +361,7 @@ def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
     return out
 
 
-def _decorrelate_umbrella_samples(samples, centers, k_arr, cvset, is_torsion, cfg, timeseries):
+def _decorrelate_umbrella_samples(samples, centers, forces, cvset, cfg, timeseries):
     """Discard transient/correlated samples using each window's restraint-energy time series."""
     clean, t0s, gs, neffs, n_raw, n_kept = [], [], [], [], [], []
     for i, raw in enumerate(samples):
@@ -327,9 +375,7 @@ def _decorrelate_umbrella_samples(samples, centers, k_arr, cvset, is_torsion, cf
         if not cfg.get("decorrelate", True) or len(z) < 3:
             t0, g, indices = 0, 1.0, np.arange(len(z), dtype=int)
         else:
-            dz = cvset.diff(z, centers[i])
-            bias = np.where(is_torsion, k_arr * (1.0 - np.cos(dz)), 0.5 * k_arr * dz ** 2)
-            observable = np.sum(bias, axis=1)
+            observable = umbrella_bias_energy(z, centers[i], forces[i], cvset)
             if float(np.ptp(observable)) <= np.finfo(float).eps:
                 t0, g, indices = 0, 1.0, np.arange(len(z), dtype=int)
             else:

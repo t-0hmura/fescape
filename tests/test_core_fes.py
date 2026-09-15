@@ -194,6 +194,75 @@ def test_window_steps_never_overruns_and_honours_per_window_override():
     assert sum(ran) == 105, f"ran {sum(ran)} steps for a 105-step window"
 
 
+def test_window_force_resolution_is_explicit_about_cv_and_window_axes():
+    cfg = {"window_force": [2.0, 3.0], "window_force_by_index": {1: 5.0, "2": [7.0, 11.0]}}
+    np.testing.assert_array_equal(fes.window_force_table(cfg, 3, 2), [[2, 3], [5, 5], [7, 11]])
+    # Even when n_windows == nCV, the global 1D array always describes the CV axis.
+    np.testing.assert_array_equal(fes.window_force_table({"window_force": [2, 3]}, 2, 2),
+                                  [[2, 3], [2, 3]])
+    with pytest.raises(ValueError, match="out of range"):
+        fes.window_force_table(cfg, 2, 2)
+    with pytest.raises(ValueError, match="per-CV vector"):
+        fes.window_force_table({"window_force": [2, 3, 4]}, 3, 2)
+
+
+@pytest.mark.parametrize("bad_force", [0, -1, np.nan, np.inf, [], [[1, 2], [3, 4]], [1, -1]])
+def test_window_force_rejects_invalid_or_ambiguous_values(bad_force):
+    with pytest.raises(ValueError, match="force"):
+        fes.window_force_for({"window_force": 2, "window_force_by_index": {0: bad_force}}, 0, 2)
+
+
+def test_mbar_cross_window_energies_match_analytic_harmonic_and_cosine_biases(monkeypatch):
+    import pymbar
+    cvset = CVSet([CollectiveVariable("distance", [(0, 1)]),
+                   CollectiveVariable("torsion", [(0, 1, 2, 3)])])
+    centers = np.array([[1.0, np.deg2rad(179)], [2.0, np.deg2rad(-179)]])
+    samples = [np.array([[1.2, np.deg2rad(-178)], [0.9, np.deg2rad(177)]]),
+               np.array([[2.1, np.deg2rad(178)], [1.8, np.deg2rad(-177)]])]
+    captured = {}
+
+    class CapturedInput(Exception):
+        pass
+
+    def capture(u_kn, N_k, **kwargs):
+        captured.update(u_kn=u_kn.copy(), N_k=N_k.copy())
+        raise CapturedInput
+
+    monkeypatch.setattr(pymbar, "FES", capture)
+    with pytest.raises(CapturedInput):
+        fes.fes_mbar(samples, centers, [2.0, 3.0], cvset,
+                      fes_kw={"temperature_K": KT1_TEMP, "decorrelate": False,
+                              "window_force_by_index": {1: [5.0, 7.0]}})
+    z = np.concatenate(samples)
+    expected = np.array([0.5 * a * (z[:, 0] - center[0]) ** 2
+                         + b * (1 - np.cos(z[:, 1] - center[1]))
+                         for center, (a, b) in zip(centers, [[2, 3], [5, 7]])])
+    np.testing.assert_allclose(captured["u_kn"], expected, atol=1e-12)
+    np.testing.assert_array_equal(captured["N_k"], [2, 2])
+
+
+def test_decorrelation_observable_uses_each_windows_force_vector():
+    from types import SimpleNamespace
+    cvset = CVSet([CollectiveVariable("distance", [(0, 1)]),
+                   CollectiveVariable("distance", [(2, 3)])])
+    samples = [np.array([[1, 0], [2, 1], [3, 2], [4, 3]], dtype=float)] * 2
+    centers = np.zeros((2, 2))
+    forces = np.array([[2, 3], [5, 7]], dtype=float)
+    observed = []
+
+    def detect(values, **kwargs):
+        observed.append(values.copy())
+        return 0, 1.0, len(values)
+
+    timeseries = SimpleNamespace(detect_equilibration=detect,
+                                 subsample_correlated_data=lambda values, **kwargs: np.arange(len(values)))
+    clean, _ = fes._decorrelate_umbrella_samples(samples, centers, forces, cvset,
+                                                {"decorrelate": True}, timeseries)
+    for i in range(2):
+        np.testing.assert_array_equal(clean[i], samples[i])
+        np.testing.assert_allclose(observed[i], np.sum(0.5 * forces[i] * samples[i] ** 2, axis=1))
+
+
 def test_atomic_npz_failure_keeps_prior_target_and_cleans_temp(monkeypatch, tmp_path):
     from fescout.fes import atomic_save_npz
 

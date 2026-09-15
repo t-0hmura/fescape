@@ -13,6 +13,14 @@ from typing import List, Optional
 import numpy as np
 
 
+def _write_engine_provenance(engine, out: Path) -> None:
+    """Persist the resolved physical model and installed library identities when available."""
+    provenance = getattr(engine, "provenance", None)
+    if callable(provenance):
+        from .parallel import _atomic_write_json
+        _atomic_write_json(Path(out) / "engine.json", provenance())
+
+
 def run_production_fes(cfg: dict, outdir, cvset, string, engine, init_states,
                        do_fes: bool, logger=print, label: str = "production",
                        segment_bounds: Optional[List[int]] = None) -> dict:
@@ -24,13 +32,14 @@ def run_production_fes(cfg: dict, outdir, cvset, string, engine, init_states,
 
     out = Path(outdir)
     out.mkdir(parents=True, exist_ok=True)
+    _write_engine_provenance(engine, out)
     result = {"fes": None, "recording": None, "ts": [], "barrier_kcal": None}
 
     if not do_fes:
         analysis.save_results(out, string.images, None)
         return result
 
-    wf = float(cfg["fes"]["window_force"])
+    wf = cfg["fes"]["window_force"]
     rec_stride = int(cfg["fes"].get("record_stride", 0) or 0)
     recorder = None
     if rec_stride > 0:
@@ -62,7 +71,7 @@ def finalize_fes(cfg: dict, out, cvset, string, samples, rec_summary, logger=pri
     _clear_published_fes(out)
     result = result if result is not None else {"fes": None, "recording": None, "ts": [], "barrier_kcal": None}
     result["recording"] = rec_summary
-    wf = float(cfg["fes"]["window_force"])
+    wf = cfg["fes"]["window_force"]
 
     estimator = str(cfg["fes"].get("estimator", "mbar")).lower()
     if estimator != "mbar":

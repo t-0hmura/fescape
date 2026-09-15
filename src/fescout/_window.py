@@ -64,7 +64,8 @@ def main(argv=None) -> int:
     from .string import String
     from .engines.openmm_nnpmm import OpenMMEngine
     from .recorder import TrajectoryRecorder
-    from .fes import run_umbrella, atomic_save_npz, sampling_strides, window_steps_for
+    from .fes import run_umbrella, atomic_save_npz, sampling_strides, window_steps_for, window_force_for
+    from .fe_core import _write_engine_provenance
     from . import parallel as par
 
     cfg = load_config(args.config)
@@ -91,14 +92,17 @@ def main(argv=None) -> int:
     # Build on the sole scheduler-visible GPU; platform=auto resolves it as logical device zero.
     engine = OpenMMEngine(cvset, cfg["topology"], ml_atoms, coords=cfg["reactant"],
                           engine_kw=cfg["engine"])
-    engine.build(positions_ang=state[0] * 10.0)   # nm -> Angstrom for the build's reference geometry
+    engine.build(positions_ang=state[0] * 10.0,
+                 box_ang=None if state[1] is None else np.asarray(state[1]) * 10.0)
     engine.load_state(state)                       # exact seed positions + box for THIS window
+    _write_engine_provenance(engine, wdir)
     print(f"[window {k}] platform={engine.platform_name} "
           f"openmm_device={os.environ.get('FESCOUT_OPENMM_DEVICE_INDEX', 'default')} "
           f"cuda_visible={os.environ.get('CUDA_VISIBLE_DEVICES', 'default')} "
           f"nvidia_visible={os.environ.get('NVIDIA_VISIBLE_DEVICES', 'default')}", flush=True)
 
-    wf = float(cfg["fes"]["window_force"])
+    wf = cfg["fes"]["window_force"]
+    force_constants = window_force_for(cfg["fes"], k, len(cvset))
     rec_stride = int(cfg["fes"].get("record_stride", 0) or 0)
     recorder = None
     if rec_stride > 0:
@@ -118,7 +122,7 @@ def main(argv=None) -> int:
 
     atomic_save_npz(wdir / "samples.npz", samples=np.asarray(samples[k], float),
                     window=np.asarray(k), center=np.asarray(string.images[k], float),
-                    generation=np.asarray(prep["generation"]))
+                    generation=np.asarray(prep["generation"]), force_constants=force_constants)
     n_steps = window_steps_for(cfg["fes"], k)
     sample_stride, record_stride, energy_stride = sampling_strides(cfg["fes"], n_steps,
                                                                    recorder is not None)
@@ -126,6 +130,7 @@ def main(argv=None) -> int:
         "generation": prep["generation"],
         "index": k,
         "center": np.asarray(string.images[k], float).tolist(),
+        "force_constants": force_constants.tolist(),
         "requested_steps": n_steps,
         "completed_steps": n_steps,
         "sampling_fingerprint": par.window_sampling_fingerprint(cfg["fes"], k),

@@ -72,14 +72,14 @@ def expected_prep_fingerprints(cfg: dict, workdir: Path, out: Path) -> tuple[str
 
 def window_sampling_fingerprint(fes_cfg: dict, index: int) -> str:
     """Identity of the sampling protocol actually used by one production window."""
-    from .fes import sampling_strides, window_steps_for
+    from .fes import sampling_strides, window_steps_for, window_force_for
 
     n_steps = window_steps_for(fes_cfg, int(index))
     recording = int(fes_cfg.get("record_stride", 0) or 0) > 0
     sample_stride, record_stride, energy_stride = sampling_strides(
         fes_cfg, n_steps, recording)
     payload = {
-        "window_force": fes_cfg.get("window_force"),
+        "window_force": np.asarray(window_force_for(fes_cfg, int(index))).tolist(),
         "window_equil_steps": int(fes_cfg.get("window_equil_steps", 0) or 0),
         "window_steps": n_steps,
         "sample_stride": sample_stride,
@@ -264,13 +264,14 @@ def collect_parallel(out: Path, n_windows: int, label: str, topology: str, recor
                      cfg: dict, logger=print) -> tuple:
     """Gather per-window subprocess output: the MBAR sample list, and (if recorded) one concatenated
     recording matching the serial TrajectoryRecorder output shape. Returns (samples, rec_summary)."""
-    from .fes import window_steps_for
+    from .fes import window_steps_for, window_force_table
 
     out = Path(out)
     prep = load_preparation(
         out, expected_fingerprint=expected_prep_fingerprints(cfg, out.parent, out))
     if int(prep["n_windows"]) != int(n_windows):
         raise RuntimeError(f"prepared {prep['n_windows']} windows but collect requested {n_windows}")
+    forces = window_force_table(cfg["fes"], n_windows, int(prep["n_cv"]))
     samples: List[np.ndarray] = []
     missing = []
     for i in range(n_windows):
@@ -296,6 +297,9 @@ def collect_parallel(out: Path, n_windows: int, label: str, topology: str, recor
         if not np.allclose(np.asarray(marker.get("center"), float), expected_center,
                            rtol=0.0, atol=1e-12):
             raise RuntimeError(f"window {i} completion marker has the wrong center")
+        marker_force = np.asarray(marker.get("force_constants"), float)
+        if marker_force.shape != forces[i].shape or not np.array_equal(marker_force, forces[i]):
+            raise RuntimeError(f"window {i} completion marker has the wrong force constants")
         if int(marker.get("sample_stride", 0)) <= 0:
             raise RuntimeError(f"window {i} completion marker has an invalid sample stride")
         for stride_name in ("record_stride", "energy_stride"):
@@ -308,10 +312,12 @@ def collect_parallel(out: Path, n_windows: int, label: str, topology: str, recor
             payload_index = int(payload["window"])
             payload_center = np.asarray(payload["center"], float)
             payload_generation = str(payload["generation"])
+            payload_force = np.asarray(payload.get("force_constants"), float)
         if (payload_generation != prep["generation"] or payload_index != i
                 or arr.ndim != 2 or arr.shape != (int(marker.get("n_samples", -1)),
                                                   int(prep["n_cv"]))
                 or arr.shape[0] == 0 or not np.all(np.isfinite(arr))
+                or payload_force.shape != forces[i].shape or not np.array_equal(payload_force, forces[i])
                 or not np.allclose(payload_center, expected_center, rtol=0.0, atol=1e-12)):
             raise RuntimeError(f"window {i} samples do not match its current preparation/marker")
         if record:
