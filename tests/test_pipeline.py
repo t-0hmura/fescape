@@ -6,7 +6,7 @@ machinery (which checks those files) drives skip/force/--from behaviour exactly 
 import pytest
 
 from fescout.pipeline import (STAGES, status, run_pipeline, run_single_stage, run_umbrella_pipeline,
-                              _expected_fp, _stage_index)
+                              run_string_pipeline, _expected_fp, _stage_index)
 from fescout.stages.minimize import min_output
 from fescout.stages.equilibrate import eq_output
 from fescout.stages.release import release_output
@@ -211,6 +211,66 @@ def test_umbrella_array_phases_mark_complete_only_at_collect(stubbed, monkeypatc
                                      logger=lambda *a: None)["umbrella"]
     assert run_umbrella_pipeline(_CFG, wd, phase="collect", logger=lambda *a: None)["umbrella"]
     assert calls == [("prepare", None), ("window", 7), ("collect", None)]
+
+
+def test_umbrella_collect_refuses_stale_prep_without_recomputing(stubbed, monkeypatch):
+    calls, wd = stubbed
+    collect_calls = []
+    monkeypatch.setattr(
+        "fescout.stages.umbrella.collect_umbrella_method",
+        lambda cfg, workdir, logger=print: collect_calls.append(workdir),
+    )
+
+    with pytest.raises(RuntimeError, match="refusing to recompute preparation during collect"):
+        run_umbrella_pipeline(_CFG, wd, phase="collect", logger=lambda *a: None)
+
+    assert calls == []
+    assert collect_calls == []
+
+
+def test_string_array_phases_mark_complete_only_at_collect(stubbed, monkeypatch):
+    calls, wd = stubbed
+    run_pipeline(_CFG, wd, to_stage="release", logger=lambda *a: None)
+    calls.clear()
+
+    def prepare(cfg, workdir, logger=print):
+        calls.append(("prepare_string", None))
+
+    def window(cfg, workdir, index, logger=print):
+        calls.append(("window_string", index))
+
+    def collect(cfg, workdir, logger=print):
+        calls.append(("collect_string", None))
+        swarm_output(workdir).parent.mkdir(parents=True, exist_ok=True)
+        swarm_output(workdir).write_text("fes")
+
+    monkeypatch.setattr("fescout.stages.swarm.prepare_swarm_method", prepare)
+    monkeypatch.setattr("fescout.stages.swarm.run_swarm_window", window)
+    monkeypatch.setattr("fescout.stages.swarm.collect_swarm_method", collect)
+
+    assert not run_string_pipeline(
+        _CFG, wd, phase="prepare", logger=lambda *a: None)["swarm"]
+    assert not run_string_pipeline(
+        _CFG, wd, phase="window", window=7, logger=lambda *a: None)["swarm"]
+    assert run_string_pipeline(
+        _CFG, wd, phase="collect", logger=lambda *a: None)["swarm"]
+    assert calls == [
+        ("prepare_string", None), ("window_string", 7), ("collect_string", None)]
+
+
+def test_string_collect_refuses_stale_prep_without_recomputing(stubbed, monkeypatch):
+    calls, wd = stubbed
+    collect_calls = []
+    monkeypatch.setattr(
+        "fescout.stages.swarm.collect_swarm_method",
+        lambda cfg, workdir, logger=print: collect_calls.append(workdir),
+    )
+
+    with pytest.raises(RuntimeError, match="refusing to recompute preparation during collect"):
+        run_string_pipeline(_CFG, wd, phase="collect", logger=lambda *a: None)
+
+    assert calls == []
+    assert collect_calls == []
 
 
 def test_umbrella_window_rerun_invalidates_prior_fes_and_committor(stubbed, monkeypatch):

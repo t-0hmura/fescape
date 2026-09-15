@@ -284,17 +284,22 @@ def run_umbrella_pipeline(cfg: dict, workdir: Path, force: bool = False, do_fes:
         return {"umbrella": False}
     if window is not None:
         raise ValueError("--window is valid only with umbrella --phase window")
+    if phase == "collect":
+        if not _done(wd, "release", cfg):
+            raise RuntimeError(
+                "MM release stage is not current; refusing to recompute preparation during collect. "
+                "Run umbrella --phase prepare explicitly before production windows."
+            )
+        _invalidate(wd, ["umbrella", "committor"])
+        umbrella.collect_umbrella_method(cfg, wd, logger=logger)
+        _mark_done(wd, "umbrella", cfg)
+        return {"umbrella": _done(wd, "umbrella", cfg)}
 
     ensure_mm_prep(cfg, wd, force, logger)
     if phase == "prepare":
         _invalidate(wd, ["umbrella", "committor"])
         umbrella.prepare_umbrella_method(cfg, wd, logger=logger)
         return {"umbrella": False}
-    if phase == "collect":
-        _invalidate(wd, ["umbrella", "committor"])
-        umbrella.collect_umbrella_method(cfg, wd, logger=logger)
-        _mark_done(wd, "umbrella", cfg)
-        return {"umbrella": _done(wd, "umbrella", cfg)}
 
     if not force and _done(wd, "umbrella", cfg):
         logger("[skip] umbrella (up to date)")
@@ -306,3 +311,44 @@ def run_umbrella_pipeline(cfg: dict, workdir: Path, force: bool = False, do_fes:
         umbrella.run_umbrella_method(cfg, wd, do_fes=do_fes, logger=logger)
         _mark_done(wd, "umbrella", cfg)         # no-op if --no-fes wrote no FES sentinel
     return {"umbrella": umbrella.umbrella_output(wd).exists()}
+
+
+def run_string_pipeline(cfg: dict, workdir: Path, force: bool = False, do_fes: bool = True,
+                        phase: str = "full", window: Optional[int] = None,
+                        logger=print) -> Dict[str, bool]:
+    """`fescout string` with scheduler seams around path optimization and window sampling."""
+    from .stages import swarm
+
+    wd = Path(workdir)
+    wd.mkdir(parents=True, exist_ok=True)
+    if phase not in ("full", "prepare", "window", "collect"):
+        raise ValueError(f"unknown string phase {phase!r}")
+    if phase == "full":
+        if window is not None:
+            raise ValueError("--window is valid only with string --phase window")
+        return run_pipeline(cfg, wd, force=force, do_fes=do_fes, logger=logger)
+    if phase == "window":
+        if window is None:
+            raise ValueError("string --phase window requires --window K")
+        if not _done(wd, "release", cfg):
+            raise RuntimeError("MM release stage is not current; run string --phase prepare first")
+        _invalidate(wd, ["swarm", "committor"])
+        swarm.run_swarm_window(cfg, wd, int(window), logger=logger)
+        return {"swarm": False}
+    if window is not None:
+        raise ValueError("--window is valid only with string --phase window")
+    if phase == "collect":
+        if not _done(wd, "release", cfg):
+            raise RuntimeError(
+                "MM release stage is not current; refusing to recompute preparation during collect. "
+                "Run string --phase prepare explicitly before production windows."
+            )
+        _invalidate(wd, ["swarm", "committor"])
+        swarm.collect_swarm_method(cfg, wd, logger=logger)
+        _mark_done(wd, "swarm", cfg)
+        return {"swarm": _done(wd, "swarm", cfg)}
+
+    ensure_mm_prep(cfg, wd, force, logger)
+    _invalidate(wd, ["swarm", "committor"])
+    swarm.prepare_swarm_method(cfg, wd, logger=logger)
+    return {"swarm": False}

@@ -117,9 +117,26 @@ def run(config, workdir, frm, to, force, do_fes) -> None:
 @click.option("--to", "to", default=None, help="end stage")
 @click.option("--force", is_flag=True, help="rerun stages even if outputs exist")
 @click.option("--fes/--no-fes", "do_fes", default=True, help="run umbrella+MBAR FES after SMwST")
-def string(config, workdir, frm, to, force, do_fes) -> None:
+@click.option("--phase", type=click.Choice(["full", "prepare", "window", "collect"]),
+              default="full", show_default=True,
+              help="split path preparation, one array window, and collect")
+@click.option("--window", type=int, default=None, help="zero-based window index for --phase window")
+def string(config, workdir, frm, to, force, do_fes, phase, window) -> None:
     """String-method (SMwST) reaction FES: MM prep -> optimize the path -> umbrella/MBAR -> TS."""
-    _drive(config, workdir, frm, to, force, do_fes)
+    if phase == "full":
+        if window is not None:
+            raise click.ClickException("--window is valid only with --phase window")
+        _drive(config, workdir, frm, to, force, do_fes)
+        return
+    if frm is not None or to is not None:
+        raise click.ClickException("--from/--to are valid only with --phase full")
+    from .config import load_config
+    from .pipeline import run_string_pipeline
+    cfg = load_config(config)
+    wd = workdir or cfg["_root"]
+    st = run_string_pipeline(
+        cfg, wd, force=force, do_fes=do_fes, phase=phase, window=window, logger=click.echo)
+    click.echo(f"[fescout] string status: {st}")
 
 
 @main.command()

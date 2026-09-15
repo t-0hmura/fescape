@@ -20,7 +20,7 @@ structures at `record_stride`, and leave costly energy readback off unless `ener
 
 | command | what it does |
 |---|---|
-| `fescout string`   | SMwST optimizes the path, then umbrella/MBAR → PMF + TS. Optional `intermediates:` give an initial path through several structures (multi-step). |
+| `fescout string`   | SMwST optimizes the path, then umbrella/MBAR → PMF + TS. Optional `intermediates:` give an initial path through several structures (multi-step); `--phase prepare/window/collect` supports scheduler arrays. |
 | `fescout umbrella`  | PMF along a **fixed** reaction coordinate you define in CV space. `--phase prepare/window/collect` supports one scheduler-array task per window; default `full` is unchanged. |
 | `fescout ts`        | **Committor (pB)** validation of the extracted TS: shoot unbiased trajectories, classify into the R/P basins (`committor.basin_R/basin_P`); `n_shot_points>1` gives the committor distribution. |
 
@@ -87,13 +87,17 @@ its fingerprint (the config that affects it + its inputs + its upstream stage) c
 downstream — including the other FES method and the committor, which share the MM prep. Per-stage commands
 (`fescout minimize/equilibrate/release/swarm`) run one stage each and are idempotent unless `--force`.
 
-For scheduler arrays, split a fixed-path umbrella run into one serial preparation, independent
-zero-based window tasks, and one collection pass:
+For scheduler arrays, split either method into one serial preparation, independent zero-based window
+tasks, and one collection pass. For `string`, preparation includes the SMwST path optimization:
 
 ```bash
 fescout umbrella -c system.yaml -w run --phase prepare
 fescout umbrella -c system.yaml -w run --phase window --window "$WINDOW_INDEX"
 fescout umbrella -c system.yaml -w run --phase collect
+
+fescout string -c system.yaml -w run --phase prepare
+fescout string -c system.yaml -w run --phase window --window "$WINDOW_INDEX"
+fescout string -c system.yaml -w run --phase collect
 ```
 
 Each array task must receive exactly one scheduler-visible GPU through `CUDA_VISIBLE_DEVICES` or

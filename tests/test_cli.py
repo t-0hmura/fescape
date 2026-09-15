@@ -11,6 +11,13 @@ def test_version():
     assert "fescout" in r.output
 
 
+def test_string_help_exposes_scheduler_phases():
+    r = CliRunner().invoke(main, ["string", "--help"])
+    assert r.exit_code == 0, r.output
+    assert "--phase [full|prepare|window|collect]" in r.output
+    assert "--window INTEGER" in r.output
+
+
 def test_init_writes_template(tmp_path):
     out = tmp_path / "system.yaml"
     r = CliRunner().invoke(main, ["init", "-o", str(out)])
