@@ -1,31 +1,8 @@
-"""ML/MM backend factory for fescout — one energy+forces ASE calculator per backend.
+"""Lazy ASE energy/force calculator factories for MACE, UMA and conservative ORB.
 
-Mirrors pdb2reaction's backend registry (fescout and pdb2reaction are independent repos; this duplication
-is intentional). fescout runs the ML potential inside a periodic OpenMM box through its own per-step
-``openmm.PythonForce`` (fescout.mlmm.build_ml_force) — it wraps any ASE calculator, sets the capped
-ML-region positions as an isolated model cluster, calls ``get_potential_energy`` / ``get_forces``, and
-converts the units. The periodic MM residual, not the ML model, owns cell/image interactions. So each backend
-only needs to provide **energy + forces**; the Hessian / pysisyphus / freeze-atom machinery of the p2r
-backends is a TS-path concern and is dropped here.
-
-Backends (all OMol25-domain foundation MLIPs, so a charged active site is IN domain — unlike the
-neutral-organic MACE-OFF, whose out-of-domain barriers on the -2 chorismate / +1 SAM systems were the
-whole reason to switch):
-
-    mace : mace-torch     MACE-OMOL / MACE-OFF / MACE-MP / local .model    default MACE-OMOL-0 , fp32
-    uma  : fairchem-core  uma-s-1p2 / uma-s-1p1 / uma-m-1p1                 default uma-s-1p2   , fp32
-    orb  : orb-models     orb_v3_conservative_omol (conservative only)     default that model  , fp32
-    mm   : (pure MM, no ML potential — huge-system MD/FES along the CVs; no ML calculator)
-
-The default MODEL mirrors ``pdb2reaction.backends`` (``DEFAULT_UMA_MODEL = uma-s-1p2``). The default
-PRECISION does NOT: pdb2reaction defaults MACE/ORB to fp64 for its finite-difference Hessian, but fescout
-runs pure MD (no Hessian), where fp32 runs the MLIP forward ~1.6x (MACE) to ~2.3x (ORB) faster with
-negligible force error (measured on the CM ML region: MACE 0.002 %, ORB 0.045 % of the max force). So
-fescout defaults every backend to fp32 (the ``"auto"`` token). The OpenMM integration stays double
-(``engine.md_precision``, separate); pass ``engine.precision: fp64`` to opt back into fp64.
-
-All heavy imports (torch / mace / fairchem / orb-models) are LOCAL to each builder, so this module imports
-under the thin CI environment: the CPU test suite exercises the ``resolve_*`` logic without a GPU/ML stack.
+The MD engine selects the physical MM, ML or ML/MM Hamiltonian independently.
+Charge and spin multiplicity are supplied through ASE atoms.info by the force
+adapter. Model precision and OpenMM integration precision are separate settings.
 """
 from __future__ import annotations
 
@@ -73,6 +50,19 @@ def resolve_mlip(mlip: Optional[str]) -> str:
     return m
 
 
+def resolve_mode(engine_cfg: Dict[str, Any]) -> str:
+    """Resolve the physical Hamiltonian independently of the ML calculator."""
+    mode = str(engine_cfg.get("mode", "auto")).lower()
+    mlip = resolve_mlip(engine_cfg.get("mlip", "uma"))
+    if mode == "auto":
+        return "mm" if mlip == "mm" else "mlmm"
+    if mode not in ("mm", "ml", "mlmm"):
+        raise ValueError("engine.mode must be 'mm', 'ml', 'mlmm', or 'auto'")
+    if mode != "mm" and mlip == "mm":
+        raise ValueError(f"engine.mode={mode!r} requires an ML calculator")
+    return mode
+
+
 def resolve_precision(mlip: Optional[str], precision: Optional[str]) -> str:
     """Resolve the MLIP model precision to 'fp32' | 'fp64'. ``'auto'`` (or ``None``) -> per-backend default."""
     m = resolve_mlip(mlip)
@@ -106,7 +96,7 @@ def resolve_md_precision(engine_cfg: Dict[str, Any]) -> str:
     if mp in ("double", "mixed", "single"):
         return mp
     if mp == "auto":
-        return "mixed" if resolve_mlip(engine_cfg.get("mlip", "uma")) == "mm" else "double"
+        return "mixed" if resolve_mode(engine_cfg) == "mm" else "double"
     raise ValueError(f"engine.md_precision must be 'auto' | 'double' | 'mixed' | 'single', got {mp!r}")
 
 
@@ -115,6 +105,21 @@ def validate_engine(engine_cfg: Dict[str, Any]) -> None:
     resolve_mlip(engine_cfg.get("mlip", "uma"))
     resolve_precision(engine_cfg.get("mlip", "uma"), engine_cfg.get("precision"))
     resolve_md_precision(engine_cfg)
+    mode = resolve_mode(engine_cfg)
+    if engine_cfg.get("ensemble", "nvt") not in ("nvt", "npt"):
+        raise ValueError("engine.ensemble must be 'nvt' or 'npt'")
+    if not isinstance(engine_cfg.get("ml_long_range", False), bool):
+        raise ValueError("engine.ml_long_range must be true or false")
+    if engine_cfg.get("link_mode", "fixed") not in ("fixed", "scaled"):
+        raise ValueError("engine.link_mode must be 'fixed' or 'scaled' (qmmm link placement)")
+    import math
+    for key, default in (("timestep_fs", 0.5), ("pressure_bar", 1.0), ("friction_per_ps", 1.0)):
+        value = engine_cfg.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"engine.{key} must be positive and finite")
+    interval = engine_cfg.get("barostat_interval", 25)
+    if isinstance(interval, bool) or not isinstance(interval, int) or interval < 1:
+        raise ValueError("engine.barostat_interval must be a positive integer")
     m = engine_cfg.get("method", "oniom")
     if m not in ("oniom", "qmmm"):
         raise ValueError(f"unknown engine.method {m!r}; use 'oniom' (subtractive, default) or 'qmmm' (additive)")
@@ -124,7 +129,7 @@ def validate_engine(engine_cfg: Dict[str, Any]) -> None:
     compile_mlip = engine_cfg.get("mlip_compile", False)
     if not isinstance(compile_mlip, bool):
         raise ValueError(f"engine.mlip_compile must be true or false, got {compile_mlip!r}")
-    if resolve_mlip(engine_cfg.get("mlip", "uma")) == "mm" and compile_mlip:
+    if mode == "mm" and compile_mlip:
         raise ValueError("engine.mlip_compile=true is invalid for engine.mlip='mm' (there is no MLIP)")
 
 

@@ -26,6 +26,9 @@ class _FakeCtx:
     def setPeriodicBoxVectors(self, *box):
         self.box = box
 
+    def computeVirtualSites(self):
+        pass
+
     def getState(self, **kw):
         if self.platform in self._failing:
             raise RuntimeError("Error loading CUDA module: CUDA_ERROR_UNSUPPORTED_PTX_VERSION (222)")

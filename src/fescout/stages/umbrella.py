@@ -26,7 +26,7 @@ def _invalidate_published_preparation(out: Path) -> None:
 
 def _initialize_fixed_umbrella(cfg: dict, workdir: Path, logger=print):
     """Build the fixed string and its serially chained seed states."""
-    from fescout.cvsetup import build_cvset, read_positions_ang
+    from fescout.cvsetup import build_cvset, read_state_ang
     from fescout.smwst import SMwSTRunner
     from fescout.engines.openmm_nnpmm import OpenMMEngine
 
@@ -39,9 +39,9 @@ def _initialize_fixed_umbrella(cfg: dict, workdir: Path, logger=print):
     cvset = build_cvset(cfg["cvs"])
     ml_atoms = [int(a) for a in cfg["ml_region"]]
     k = float(cfg["restraint_force_k"])
-    react = read_positions_ang(rel_r, cfg["topology"])
-    prod = read_positions_ang(rel_p, cfg["topology"])
-    z0, z1 = cvset.value(react), cvset.value(prod)
+    react, box_r = read_state_ang(rel_r, cfg["topology"])
+    prod, box_p = read_state_ang(rel_p, cfg["topology"])
+    z0, z1 = cvset.value(react, box_r), cvset.value(prod, box_p)
 
     string, seg_bounds = build_fixed_string(cfg.get("reaction_path") or {}, cvset.periods, z0, z1)
     logger(f"[umbrella] {len(string.images)} windows over {len(seg_bounds)} segment(s); "

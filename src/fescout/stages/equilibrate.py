@@ -55,7 +55,7 @@ def run_equilibrate(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Pa
     prm, system = make_system(cfg["topology"], md)
     heavy = _restrained_atoms(md, prm.topology)
     add_position_restraint(system, ref_ang, heavy)  # 0 atoms => an unrestrained ("none") equilibration
-    apply_prep_holds(system, ref_ang, ml_atoms, md)            # freeze/hold the reactive geometry
+    apply_prep_holds(system, ref_ang, ml_atoms, md, np.asarray(box.value_in_unit(unit.angstrom)))            # freeze/hold the reactive geometry
     ctx, integ, plat = build_context(system, md_dt, plat_name, prec, positions=inp.positions, box=box,
                                      device=dev, logger=logger)
     logger(f"[equilibrate {endpoint}] platform={plat}, {len(heavy)} restrained heavy atoms; NVT heat")
@@ -77,7 +77,7 @@ def run_equilibrate(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Pa
     # --- NPT restraint ramp: barostat on, descending restraint weights; the box now relaxes to 1 bar. ---
     _prm2, system2 = make_system(cfg["topology"], md)
     add_position_restraint(system2, ref_ang, heavy)
-    apply_prep_holds(system2, ref_ang, ml_atoms, md)
+    apply_prep_holds(system2, ref_ang, ml_atoms, md, np.asarray(box.value_in_unit(unit.angstrom)))
     system2.addForce(mm.MonteCarloBarostat(md["pressure_bar"] * unit.bar,
                                            md["temperature_K"] * unit.kelvin, 25))
     ctx2, integ2, _ = build_context(system2, md_dt, plat_name, prec, positions=heated.getPositions(),

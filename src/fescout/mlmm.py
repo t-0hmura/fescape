@@ -1,28 +1,9 @@
-"""FEScout's mechanical-embedding ML/MM system builders (no openmm-ml dependency).
+"""Isolated scaled-link ONIOM model and carved MM residual.
 
-E_total = E_ML(ML region [+ link-H])  +  E_MM  +  E_ML-MM
-
-- ``carve_mm_system`` returns the bounded MM residual after analytically cancelling the model-internal MM
-  terms. It removes bonded terms INTERNAL to the ML set (keeping boundary-crossing terms) and excludes every
-  primary-image ML-ML nonbonded pair while retaining ML-MM and ML periodic-image interactions at MM level.
-  This is both the additive mechanical-embedding MM half and a numerically stable realization of subtractive
-  ONIOM: the individually singular full-MM/model-MM terms never enter OpenMM's fixed-point force buffer.
-- ``build_ml_force`` returns an ``openmm.PythonForce`` that evaluates E_ML on the ML region (plus one
-  link-H per ML-MM boundary bond) with the backend ASE calculator (mechanical embedding: the ML calc sees
-  no external MM charges). It gets the FULL-system positions each step (an openmm.PythonForce callback
-  receives every atom); for every covalent bond that crosses the ML/MM boundary it places a link-H that caps
-  the ML frontier atom's dangling valence, and redistributes the link-H force back onto the two real atoms
-  by the (exact, linear) scaled-position Jacobian. When the ML region is a whole molecule (no boundary bond)
-  this reduces to the Phase-1 behaviour and is a drop-in match for the openmm-ml 'ase' path it replaces.
-
-Link-H (the ML/MM link atom; "cap-H" is cluster-model terminology). Scaled placement (Morokuma/Dapprich):
-for a boundary bond ML--MM the link-H sits at ``r_H = r_ML + g*(r_MM - r_ML)`` with the geometry-independent
-``g = (CR(ML)+CR(H)) / (CR(ML)+CR(MM))`` (covalent radii). Because ``g`` is constant, ``r_H`` is LINEAR in
-(r_ML, r_MM), so the force split is exact: ``F_ML += (1-g)*F_H`` and ``F_MM += g*F_H`` (net force conserved,
-no sign flip). Each neutral link-H adds one electron to the ML subsystem, so ``engine.charge``/``spin`` here
-describe the CAPPED subsystem (charge unchanged; an odd link count flips the electron-count parity).
-
-Heavy imports (openmm, ase) are LOCAL so importing this module stays thin.
+Production removes ML-internal MM terms before evaluation, adds the isolated
+capped ML energy, and propagates scaled-link forces analytically. The explicit
+Reference-only subtraction helper supports bounded numerical comparisons.
+OpenMM-ML fixed-distance mechanical embedding lives in openmmml_adapter.py.
 """
 from __future__ import annotations
 
@@ -168,7 +149,7 @@ def build_ml_force(topology, ml_atoms, calc, charge: int = 0, spin: int = 1, dia
     ml_numbers = [by_index[i].element.atomic_number for i in real_ml_idx]
     # link-H, one per ML/MM boundary bond: parent ML atom (ml_i), boundary MM atom (mm_i), and the constant
     # g-factor placing r_H = r_ML + g*(r_MM - r_ML). g is geometry-independent -> the force split is exact.
-    links = find_boundary_bonds(topology, ml_atoms)
+    links = find_boundary_bonds(topology, ml_idx)
     link_ml_i = np.asarray([ml for ml, _ in links], dtype=int)
     link_mm_i = np.asarray([mm_ for _, mm_ in links], dtype=int)
     link_g = np.asarray(
@@ -195,12 +176,19 @@ def build_ml_force(topology, ml_atoms, calc, charge: int = 0, spin: int = 1, dia
     E_SCALE = 1.0 / (ase.units.kJ / ase.units.mol)                    # eV     -> kJ/mol
     F_SCALE = 10.0 / (ase.units.kJ / ase.units.mol)                   # eV/Ang -> kJ/mol/nm
     positions = np.empty((n_ml + n_link, 3), dtype=float)
+    from .geometry import MoleculeGraph, coimage_selection
+    bonds = [(a.index, b.index) for a, b in topology.bonds()]
+    graph = MoleculeGraph(topology.getNumAtoms(), bonds)
+    periodic = topology.getPeriodicBoxVectors() is not None
     evaluation = 0
 
     def compute(state):
         nonlocal evaluation
         evaluation += 1
         pos = state.getPositions(asNumpy=True).value_in_unit(unit.angstrom)
+        if periodic:
+            box = state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(unit.angstrom)
+            pos = coimage_selection(pos, real_ml_idx, bonds, box, graph=graph)
         if not np.all(np.isfinite(pos)):
             bad = np.argwhere(~np.isfinite(pos))[:8].tolist()
             raise FloatingPointError(
@@ -265,7 +253,7 @@ def build_ml_force(topology, ml_atoms, calc, charge: int = 0, spin: int = 1, dia
     force = mm.PythonForce(compute)
     force.setName("FEScout ML correction")
     force.setForceGroup(31)
-    force.setUsesPeriodicBoundaryConditions(False)
+    force.setUsesPeriodicBoundaryConditions(periodic)
     return force
 
 
@@ -299,7 +287,7 @@ def build_oniom_force(topology, ml_atoms, calc, prmtop_path, charge: int = 0, sp
         warnings.warn(f"{len(ml_idx) - len(real_ml_idx)} ML-region particle(s) are virtual sites; excluded "
                       f"from the ML potential (kept as MM point charges in E_MM^full).", stacklevel=2)
     ml_numbers = [by_index[i].element.atomic_number for i in real_ml_idx]
-    links = find_boundary_bonds(topology, ml_atoms)
+    links = find_boundary_bonds(topology, ml_idx)
     link_ml_i = np.asarray([ml for ml, _ in links], dtype=int)
     link_mm_i = np.asarray([mm_ for _, mm_ in links], dtype=int)
     link_g = np.asarray([_g_factor(by_index[ml].element.atomic_number, by_index[mm_].element.atomic_number)
@@ -332,6 +320,10 @@ def build_oniom_force(topology, ml_atoms, calc, prmtop_path, charge: int = 0, sp
     }
     E_SCALE = 1.0 / (ase.units.kJ / ase.units.mol)
     F_SCALE = 10.0 / (ase.units.kJ / ase.units.mol)
+    from .geometry import MoleculeGraph, coimage_selection
+    bonds = [(a.index, b.index) for a, b in topology.bonds()]
+    graph = MoleculeGraph(topology.getNumAtoms(), bonds)
+    periodic = topology.getPeriodicBoxVectors() is not None
     positions = np.empty((n_ml + n_link, 3), dtype=float)
     evaluation = 0
 
@@ -339,6 +331,9 @@ def build_oniom_force(topology, ml_atoms, calc, prmtop_path, charge: int = 0, sp
         nonlocal evaluation
         evaluation += 1
         pos = state.getPositions(asNumpy=True).value_in_unit(unit.angstrom)
+        if periodic:
+            box = state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(unit.angstrom)
+            pos = coimage_selection(pos, real_ml_idx, bonds, box, graph=graph)
         if not np.all(np.isfinite(pos)):
             bad = np.argwhere(~np.isfinite(pos))[:8].tolist()
             raise FloatingPointError(
@@ -416,7 +411,7 @@ def build_oniom_force(topology, ml_atoms, calc, prmtop_path, charge: int = 0, sp
     force = mm.PythonForce(compute)
     force.setName("FEScout ONIOM correction")
     force.setForceGroup(31)
-    force.setUsesPeriodicBoundaryConditions(False)
+    force.setUsesPeriodicBoundaryConditions(periodic)
     return force
 
 

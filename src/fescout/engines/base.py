@@ -74,10 +74,15 @@ class MDEngine(abc.ABC):
         """Current periodic box vectors (3,3) in Angstrom, or None if non-periodic / unknown."""
         return None
 
+    def set_box(self, box_ang) -> None:
+        """Restore a cell; nonperiodic engines reject a nonempty cell."""
+        if box_ang is not None:
+            raise NotImplementedError("this engine does not support periodic cells")
+
     def record_observables(self, include_energy: bool = False) -> dict:
         """Return one recording snapshot; concrete engines can collapse backend state reads."""
         pos = np.asarray(self.get_positions(), float)
-        cv = (self.cvset.value(pos) if pos.ndim == 2 and pos.shape[-1] == 3 else self.cv())
+        cv = (self.cvset.value(pos, self.get_box()) if pos.ndim == 2 and pos.shape[-1] == 3 else self.cv())
         return {
             "positions": pos,
             "box": self.get_box(),

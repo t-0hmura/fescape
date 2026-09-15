@@ -74,8 +74,8 @@ class TrajectoryRecorder:
             self.window.append(int(window))
             pos = np.asarray(snapshot["positions"], float)
             box = snapshot.get("box")
-            if self.n_atoms and pos.ndim == 2 and pos.shape[1] == 3 and box is not None:
-                self._write_frame(pos, np.asarray(box, float), step_i)
+            if self.n_atoms and pos.ndim == 2 and pos.shape[1] == 3:
+                self._write_frame(pos, None if box is None else np.asarray(box, float), step_i)
             self.n_frames += 1
         if record_energy:
             energy = snapshot.get("energy")
@@ -85,7 +85,7 @@ class TrajectoryRecorder:
             self.energy_step.append(step_i)
             self.energy_window.append(int(window))
 
-    def _write_frame(self, pos_ang: np.ndarray, box_ang: np.ndarray, step: int) -> None:
+    def _write_frame(self, pos_ang: np.ndarray, box_ang: Optional[np.ndarray], step: int) -> None:
         if self._traj is None:
             try:
                 import netCDF4  # noqa: F401
@@ -96,15 +96,16 @@ class TrajectoryRecorder:
                     "(or environment-uma.yml) before running with fes.record_stride > 0."
                 ) from exc
             from parmed.amber import NetCDFTraj
-            self._traj = NetCDFTraj.open_new(str(self.nc_path), self.n_atoms, box=True)
+            self._traj = NetCDFTraj.open_new(str(self.nc_path), self.n_atoms, box=box_ang is not None)
         # ParmEd flushes after each add_coordinates/add_box call. Write through its netCDF4 handle and
         # flush once at close, avoiding two synchronous filesystem flushes per recorded frame.
         frame = self.n_frames
-        box6 = box6_from_vectors(box_ang)
+        box6 = None if box_ang is None else box6_from_vectors(box_ang)
         nc = self._traj._ncfile
         nc.variables["coordinates"][frame] = np.asarray(pos_ang, dtype=np.float32)
-        nc.variables["cell_lengths"][frame] = np.asarray(box6[:3], float)
-        nc.variables["cell_angles"][frame] = np.asarray(box6[3:], float)
+        if box6 is not None:
+            nc.variables["cell_lengths"][frame] = np.asarray(box6[:3], float)
+            nc.variables["cell_angles"][frame] = np.asarray(box6[3:], float)
         nc.variables["time"][frame] = float(step) * self.dt_ps
 
     def close(self) -> dict:

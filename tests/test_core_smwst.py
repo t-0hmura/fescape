@@ -208,3 +208,16 @@ def test_zero_iterations_is_refused():
                          logger=lambda *_: None)
     with pytest.raises(ValueError, match="n_iterations must be >= 1"):
         runner.run(init_positions=np.array([-1.0, 0.0]))
+
+
+def test_all_rejected_swarm_cannot_establish_convergence(monkeypatch):
+    from fescout.swarm import SwarmResult
+    cvset = _cvset()
+    engine = MockEngine(cvset, z0=np.array([-1., 0.]))
+    string = String.linear(np.array([-1., 0.]), np.array([1., 0.]), 4)
+    runner = SMwSTRunner(engine, cvset, string, k=10.)
+    runner.image_states = [None]*4
+    rejected = SwarmResult(np.zeros(2), np.empty((0,2)), np.empty((0,2)), None, 0, 20)
+    monkeypatch.setattr('fescout.smwst.run_swarm', lambda *a, **k: rejected)
+    with pytest.raises(RuntimeError, match='no usable swarm trajectories'):
+        runner.iterate_once(0)

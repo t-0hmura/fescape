@@ -107,9 +107,9 @@ class CollectiveVariable:
 class CVSet:
     """An ordered collection of CVs; maps a frame to a CV-space vector."""
 
-    def __init__(self, cvs: Sequence[CollectiveVariable]):
+    def __init__(self, cvs: Sequence[CollectiveVariable], *, allow_empty: bool = False):
         self.cvs: List[CollectiveVariable] = list(cvs)
-        if not self.cvs:
+        if not self.cvs and not allow_empty:
             raise ValueError("CVSet needs at least one CV")
 
     def __len__(self) -> int:
@@ -127,6 +127,8 @@ class CVSet:
     def value(self, pos: np.ndarray, box_ang: np.ndarray | None = None) -> np.ndarray:
         """pos (N,3) -> (nCV,) ; pos (T,N,3) -> (T,nCV), with optional spatial PBC."""
         cols = [c.value(pos, box_ang) for c in self.cvs]
+        if not cols:
+            return np.empty(np.asarray(pos).shape[:-2] + (0,))
         return np.stack(cols, axis=-1)
 
     def diff(self, z_a: np.ndarray, z_b: np.ndarray) -> np.ndarray:

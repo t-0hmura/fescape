@@ -16,6 +16,7 @@ RESTRAINT_FORCE_K: float = 60.0
 
 # MM endpoint-prep stages (OpenMM, full periodic PME box, nothing frozen).
 MD_KW: Dict[str, Any] = {
+    "preparation": "auto",  # auto: MM prep for mm/mlmm, prepared input for ml; input skips MM prep
     "minimize": {"steps": 5000},
     "equilibrate": {
         # NVT heat then NPT with DESCENDING positional restraints on solute heavy atoms (kcal/mol/Ang^2).
@@ -49,6 +50,7 @@ MD_KW: Dict[str, Any] = {
 # overlaid onto the engine defaults, so any value written here WINS. Restating a literal here once silently
 # pinned timestep_fs at 1.0 while the engine layer declared 0.5 — keep one source of truth.
 _ENGINE_SURFACED = (
+    "mode", "ensemble", "pressure_bar", "barostat_interval", "ml_long_range", "link_mode",
     "mlip", "method", "embedding", "precision", "mlip_compile", "md_precision",
     "platform", "timestep_fs", "temperature_K", "constraints", "rigid_water",
 )
@@ -67,7 +69,8 @@ SWARM_KW: Dict[str, Any] = {
 }
 # sample_stride feeds MBAR; record_stride writes TS/committor structures; energy_stride is separate because
 # an OpenMM energy read evaluates the PythonForce MLIP again.
-FES_KW: Dict[str, Any] = {"window_force": 60.0, "window_steps": 200000, "window_equil_steps": 20000,
+FES_KW: Dict[str, Any] = {"window_force": 60.0, "window_force_by_index": None,
+                          "window_steps": 200000, "window_equil_steps": 20000,
                           "n_bins_s": 50, "record_stride": 10, "sample_stride": None,
                           "energy_stride": 0, "mbar_device": "auto",
                           **{k: _LIB_FES_KW[k] for k in (

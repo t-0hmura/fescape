@@ -91,3 +91,16 @@ def test_coordinate_recording_refuses_slow_scipy_fallback(tmp_path, monkeypatch)
     rec = TrajectoryRecorder(tmp_path, n_atoms=2, prefix="coords")
     with pytest.raises(RuntimeError, match="coordinate recording requires netCDF4"):
         rec.record(CoordinateEngine())
+
+
+def test_nonperiodic_coordinates_are_recorded_without_cell(tmp_path):
+    pytest.importorskip('netCDF4')
+    pytest.importorskip('parmed')
+    from scipy.io import netcdf_file
+    rec = TrajectoryRecorder(tmp_path, n_atoms=2, prefix='vacuum')
+    xyz = np.array([[0.,0.,0.],[1.,0.,0.]])
+    rec.record_snapshot(dict(positions=xyz, box=None, cv=np.empty(0), energy=None), step=0)
+    result = rec.close()
+    with netcdf_file(result['nc'], 'r', mmap=False) as nc:
+        np.testing.assert_allclose(nc.variables['coordinates'][0], xyz)
+        assert 'cell_lengths' not in nc.variables

@@ -24,11 +24,13 @@ dependencies = [
     "scipy>=1.9",
     "click>=8.1",
     "pyyaml>=6.0",
+    "ase>=3.23",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]
-# ML-backend extras (pip); OpenMM/parmed/pymbar come from the conda env (environment*.yml), not here.
+md = ["openmm>=8.6.1", "openmmml>=1.7", "parmed>=4", "pymbar>=4", "netCDF4>=1.6", "matplotlib>=3.6"]
+# ML-backend extras; the md extra supplies OpenMM and analysis/trajectory dependencies.
 mace = ["mace-torch>=0.3.8"]         # MACE backend
 uma = ["fairchem-core>=2.0"]         # UMA backend (needs e3nn>=0.5 -> its own env; see environment-uma.yml)
 orb = ["orb-models"]                 # ORB backend (no e3nn pin; rides either env)
@@ -41,3 +43,6 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+"fescout._vendor.openmmml" = ["PROVENANCE.md"]

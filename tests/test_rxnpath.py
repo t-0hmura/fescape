@@ -70,7 +70,7 @@ def test_initial_string_from_structures(monkeypatch):
     coords = {"R": np.array([[0, 0, 0], [1.0, 0, 0]]),
               "I": np.array([[0, 0, 0], [2.0, 0, 0]]),
               "P": np.array([[0, 0, 0], [3.0, 0, 0]])}
-    monkeypatch.setattr("fescout.cvsetup.read_positions_ang", lambda path, top: coords[path])
+    monkeypatch.setattr("fescout.cvsetup.read_state_ang", lambda path, top: (coords[path], None))
     string = rx.initial_string_from_structures(["R", "I", "P"], cvset, "top.prmtop", n_images=5)
     assert string.images.shape == (5, 1)
     assert np.isclose(string.images[0, 0], 1.0) and np.isclose(string.images[-1, 0], 3.0)

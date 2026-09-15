@@ -23,6 +23,9 @@ def test_stage_persists_censoring_and_candidate_status(tmp_path, monkeypatch, n_
         def __init__(self, *args, **kwargs):
             self.box = np.eye(3) * 10.
 
+        def close(self):
+            pass
+
         def build(self, **kwargs):
             pass
 

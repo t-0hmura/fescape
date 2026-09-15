@@ -2,30 +2,88 @@
 
 **F**ree **E**nergy **S**urface **C**alculation via string **O**ptimization, **U**mbrella sampling, and **T**S validation.
 
-Automated **reaction free-energy pipeline**: given two **MD-ready** endpoint structures (reactant &
-product — H added, periodic solvent box + AMBER topology already built by you), it runs MM
-**minimize → equilibrate → restraint-release** and then an **ML/MM swarm-string** free-energy calculation
-via its built-in swarm-string / FES engine, producing the reaction FES/PMF.
+Free-energy sampling and unbiased molecular dynamics with **MM**, **ML**, or **ML/MM** Hamiltonians.
+`string` optimizes a path with swarms of trajectories; `umbrella` samples a fixed path. Both use
+umbrella sampling and MBAR to produce a PMF and candidate barrier structures. `ts` measures
+committors from unbiased trajectories.
 
-Everything runs in the full periodic solvent box with PME. During MM prep the reactive (ML) region is held
-(mass 0) by default (`md.freeze_ml_region`, so a not-yet-formed bond can't collapse to the MM length) while
-the solvent relaxes under descending harmonic *restraints*; the production/ML/MM FES never freezes anything. The stage-orchestration design
-(idempotent, restartable, `--from/--to`, `status`, one YAML) is adapted from `mdflow`.
+## Physical modes
+
+| `engine.mode` | Hamiltonian | Input |
+|---|---|---|
+| `mm` | AMBER force field with PME | Parameter topology and periodic coordinates |
+| `ml` | ML calculator for every physical atom, with the current periodic cell | PDB/mmCIF or topology plus coordinates; explicit total charge |
+| `mlmm` | Mechanical embedding of a fixed ML subset in AMBER/PME | Parameter topology, coordinates and `ml_region` |
+
+`mode: auto` selects MM for `mlip: mm`, otherwise ML/MM. Pure ML adds no MM nonbonded terms,
+MM constraints or MM virtual sites. An input containing extra-point particles must be converted to
+physical atoms with corresponding CV indices before selecting pure ML.
+
+For ML/MM, `method: qmmm` supports `link_mode: fixed` (default) and `link_mode: scaled`.
+Fixed placement retains the upstream ML–H distance; scaled placement uses a constant fraction
+of the ML–MM displacement. Link-capable development
+installations use the native embedding; stable OpenMM-ML installations use the included upstream
+backport. Scaled placement changes only the cap virtual site after upstream system construction.
+`method: oniom` (default) uses a separate **scaled-link** isolated model and carved MM
+residual. Their boundary and periodic conventions differ; see [DESIGN.md](docs/DESIGN.md).
+
+Spatial CVs, bias forces and geometric selections use the simulation cell. Bonded molecules are
+made whole before MM evaluation, and isolated ML components are co-imaged. Periodic ML receives
+the current cell on every evaluation. Molecular imaging does not change normal MM bonded-force flags.
+
+```yaml
+engine:
+  mode: mlmm
+  method: qmmm
+  link_mode: scaled        # fixed | scaled; fixed is the default
+```
+
+For `qmmm`, scaled placement uses `g = (R_ML + R_H)/(R_ML + R_MM)` from the pinned
+upstream radius table, with `r_H = (1-g) r_ML + g r_MM`. OpenMM propagates forces using
+the same weights. `oniom` retains its own ASE radius convention and scaled-link implementation.
+
+`engine.ensemble` selects `nvt` (default) or `npt`; NPT uses OpenMM's Monte Carlo barostat.
+Reactive ML dynamics defaults to 0.5 fs and Langevin friction 1 ps⁻¹. Validate timestep and ensemble
+for the chosen potential and system.
+
+For ML-only sampling, `md.preparation: auto` imports prepared endpoints without MM preparation.
+Use `fescout md` to minimize/equilibrate them with ML. MM and ML/MM default to MM endpoint prep;
+only ML/MM holds the reactive region during that prep. `md.preparation: input` accepts prepared
+endpoints for any mode.
+
+```yaml
+reactant: solvated.pdb
+engine:
+  mode: ml
+  mlip: uma
+  ml_model: uma-s-1p2
+  charge: 0                 # complete-system integer charge
+  spin: 1                   # spin multiplicity
+  ensemble: nvt
+  timestep_fs: 0.5
+```
+
+```bash
+fescout md -c md.yaml -w md_run --steps 10000 --minimize
+```
+
+`md` accepts omitted product/CVs and writes a trajectory, final restart and model provenance.
+FES commands require endpoints and CVs. Coordinate outputs retain the original input atom order;
+link-H virtual sites are internal to OpenMM.
 
 ## Pipeline
 
-Shared **MM endpoint prep** `minimize → equilibrate → release` (OpenMM, full PME box), then one of three
-reaction free-energy methods. `string` and `umbrella` sample MBAR CVs at `sample_stride`, record TS
+Optional **MM endpoint prep** `minimize → equilibrate → release` (OpenMM, full PME box), then a reaction free-energy method. `string` and `umbrella` sample MBAR CVs at `sample_stride`, record TS
 structures at `record_stride`, and leave costly energy readback off unless `energy_stride` is set.
 
 | command | what it does |
 |---|---|
 | `fescout string`   | SMwST optimizes the path, then umbrella/MBAR → PMF + TS. Optional `intermediates:` give an initial path through several structures (multi-step); `--phase prepare/window/collect` supports scheduler arrays. |
 | `fescout umbrella`  | PMF along a **fixed** reaction coordinate you define in CV space. `--phase prepare/window/collect` supports one scheduler-array task per window; default `full` is unchanged. |
-| `fescout ts`        | **Committor (pB)** validation of the extracted TS: shoot unbiased trajectories, classify into the R/P basins (`committor.basin_R/basin_P`); `n_shot_points>1` gives the committor distribution. |
+| `fescout ts` | Pointwise committor estimates, confidence intervals and censoring diagnostics for candidate structures; `n_shot_points>1` samples a distribution. |
 
 See `docs/DESIGN.md`. The MM prep and the FES methods both run on OpenMM, with the SMwST / umbrella-MBAR /
-committor engine built in (no external dependency).
+committor algorithms built in.
 
 > **Choosing `intermediates` / `reaction_path`.** The initial path follows your CV waypoints / intermediate
 > structures *faithfully* (periodic-CV-aware). So `string` intermediates should be **sensible, low-energy**
@@ -64,7 +122,7 @@ A pure-`mm` run works in either. Pick one, then:
 ```bash
 conda env create -f environment.yml     # (or environment-uma.yml)
 # in a clone, fescout is installed editable by the env; otherwise:
-pip install git+https://github.com/t-0hmura/fescout.git
+pip install -e ".[md]"
 ```
 
 ## Usage
@@ -81,7 +139,7 @@ fescout status -c system.yaml     # per-stage completion (fingerprint-aware: sta
 fescout run -c system.yaml        # full pipeline (idempotent; resume with --from/--to string/...)
 ```
 
-All commands are **restart-safe** and **idempotent**: a stage is re-run only if its output is missing or
+FES pipeline commands are **restart-safe** and **idempotent**: a stage is re-run only if its output is missing or
 its fingerprint (the config that affects it + its inputs + its upstream stage) changed. So editing
 `fes.window_steps`, a CV, an endpoint, or the topology automatically invalidates that stage and everything
 downstream — including the other FES method and the committor, which share the MM prep. Per-stage commands
@@ -119,7 +177,7 @@ Stages write next to the config. The headline number is the **PMF barrier** prin
 |---|---|
 | `a_min/`, `b_eq/`, `c_release/` | MM-prep endpoint structures (`{R,P}/…rst7`) |
 | `d_swarm/` (string) · `d_umbrella/` (umbrella) | `fes.npz` (PMF `F_s` + `dF_s`, CV grid), `pmf.png`/`fes_2d.png`, and the extracted TS `ts_1.rst7 …` (one per barrier) + `ts_meta.json` |
-| `d_committor/committor.json` (`ts`) | committor **pB** per near-barrier frame; a validated TS sits at **pB ≈ 0.5** (a single `pB` of 0/1 means the frame is in a basin / the sampling is too small — use `n_shot_points > 1` for the distribution) |
+| `d_committor/committor.json` (`ts`) | committor **pB** per near-barrier frame; with Wilson intervals, completed/censored counts and ensemble heterogeneity; an average pB of 0.5 alone does not establish a transition-state ensemble |
 
 `fescout status -c system.yaml` prints per-stage completion. **All FES numbers are only as converged as the
 sampling** (`fes.window_steps`, `smwst.n_iterations`, `swarm.n_swarm`); the smoke-sized defaults are for a
@@ -137,10 +195,11 @@ functional check, not a publishable ΔG‡.
 | `md.freeze_ml_region` | freeze the reactive region (mass 0) through **all** of MM prep so only the solvent relaxes (default `true`); pure-MM prep would otherwise collapse a not-yet-formed bond to the MM equilibrium length. `false` uses a soft `md.ml_restraint_k` restraint instead |
 | `md.restraints` | optional distance restraints during MM prep — `[{atoms: [i,j], k, r0?}]`; `r0` defaults to each endpoint's own input distance |
 | `engine` | `mlip` (`mace`\|`uma`\|`orb`\|`mm`), `method` (`oniom`\|`qmmm`), `embedding` (`mechanical`), `ml_model`, `charge`/`spin` (ML-region total), `precision`, `mlip_compile`, `md_precision`, `platform`, `temperature_K` — see **Backends** below |
-| `swarm.initialize_method` | seed preparation; default `steered_md`, while `minimize` is an explicit legacy comparison mode |
+| `swarm.initialize_method` | seed preparation; default `steered_md`, while `minimize` is an explicit alternative |
 | `swarm.steer_steps` / `steer_stages` | finite-temperature target ramp before exact-center seed equilibration |
 | `swarm.seed_check_stride` / `seed_max_spacing_fraction` | achieved-CV measurement cadence and maximum error as a fraction of local window spacing |
 | `fes.window_force` | production umbrella force constant; calibrated separately from seed preparation |
+| `fes.window_force_by_index` | optional `{window_index: scalar_or_CV_vector}` bias overrides, shared by sampling and MBAR |
 | `fes.window_steps_by_index` | optional `{window_index: steps}` overrides for extending only deficient windows |
 | `fes.decorrelate` / `min_effective_samples` | discard equilibration/correlation and require independent support per window |
 | `fes.min_neighbor_overlap` | minimum of both directions of each first off-diagonal MBAR overlap pair |
@@ -162,7 +221,7 @@ to the ML region's total charge and multiplicity (the model reads them each step
 
 The default `method: oniom, embedding: mechanical` is evaluated through symbolic MM cancellation, avoiding
 the large intermediate `MM(real) − MM(model)` forces of literal subtractive ONIOM. `method: qmmm` exposes the
-equivalent additive mechanical form. Mechanical embedding is the only supported embedding mode.
+upstream fixed-distance link-H mechanical embedding. Mechanical embedding is the only supported embedding mode.
 
 | `mlip` | library | default `ml_model` (selectable) | default `precision` |
 |---|---|---|---|
@@ -189,7 +248,7 @@ equivalent additive mechanical form. Mechanical embedding is the only supported 
 ### ML region
 
 `ml_region` is the set of atoms the MLIP treats. Give it explicit 0-based indices, or let fescout resolve a
-selector against the topology + **reactant** geometry (one fixed set for R and P):
+selector against the topology and endpoint geometries (their fixed sorted union):
 
 | `ml_region` | selects |
 |---|---|
@@ -202,11 +261,10 @@ selector against the topology + **reactant** geometry (one fixed set for R and P
 
 Add **`exclude_backbone: true`** to drop protein main-chain atoms so only side chains are ML (PRO/HYP keep
 their ring). That turns each protein cut from a polar peptide C–N into a clean **Cα–Cβ** C–C bond, capped for
-the ML potential by a **link-H** (`r_H = r_ML + g·(r_MM − r_ML)`; its force splits exactly back onto the two
-real atoms). `engine.charge`/`spin` describe the ML region **including** each link-H (one added electron
+the ML potential by a **link-H** (`oniom`: scaled displacement; `qmmm`: selected fixed/scaled placement; forces are
+propagated to both real parents). `engine.charge`/`spin` describe the ML region **including** each link-H (one added electron
 apiece — an odd cut count flips the spin parity, checked at load). Boundary bonds are checked: a non-C–C cut
-**warns** (works, but poorer QM/MM practice), a cut through a bond to H **errors**. A 4-point-water virtual
-site (OPC EPW) that lands in the region is excluded from the ML potential (kept as an MM point charge).
+**warns** (works, but poorer QM/MM practice), a cut through a bond to H **errors**. ML-region selections containing MM virtual sites are rejected; MM-region virtual sites remain supported.
 
 ### Running across GPUs / drivers / CPU
 
@@ -240,12 +298,24 @@ decorrelated samples, either direction of a neighboring overlap pair is below th
 the populated PMF contains an internal hole, or a declared reaction segment still peaks at its endpoint.
 Extend/refine the failing windows or path and collect again; do not weaken the gate to preserve a barrier.
 
-**Input must be MD-ready.** fescout equilibrates each endpoint by assigning velocities directly at
-`temperature_K` (no slow heat ramp), which a *pre-equilibrated* box tolerates but a **raw** one (straight
-from `tleap`'s `solvatebox`/`solvateoct`, never run through MD) does not — the solvent can NaN on the first
-NVT step. Equilibrate a freshly-built box once (minimize → gentle temperature ramp → NPT) before handing it
-to fescout.
+## Interpreting barriers and transition states
+
+A PMF maximum is a **candidate** at the specified CV projection and ensemble. Gradient alignment
+with the string tangent is a path condition; it is not a transition-state test. SMwST reports
+image-displacement convergence and perpendicular drift separately. All-rejected swarms cannot
+establish convergence.
+
+Committor shooting restores the candidate frame's positions and cell, removes CV bias, and
+resamples velocities. Report pointwise probabilities and their uncertainty, censoring, and the
+spread between configurations. Neither a pooled mean near 0.5 nor an interval containing 0.5
+alone proves a transition-state ensemble.
+
+The full-enzyme [eSEN-omol study by Gao et al.](https://arxiv.org/html/2609.09293v1) motivates
+pure-ML periodic sampling and window-specific bias strengths. Its production model is eSEN-omol,
+not a pinned UMA checkpoint. It uses umbrella/BayesWHAM and enhanced sampling, without committor
+validation. FEScout retains decorrelation-aware MBAR and overlap checks. Long-range behavior
+reported for its tested liquids does not establish validity for every ML/MM partition or charge state.
 
 ## License
 
-MIT.
+MIT. The OpenMM-ML backport retains its upstream license and [source provenance](src/fescout/_vendor/openmmml/PROVENANCE.md).

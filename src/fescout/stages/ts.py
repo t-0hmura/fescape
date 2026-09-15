@@ -103,33 +103,37 @@ def run_committor_stage(cfg: dict, workdir: Path, logger=print) -> Path:
         pos = read_positions_ang(str(ts_path), cfg["topology"])
         engine = OpenMMEngine(cvset, cfg["topology"], ml_atoms, coords=str(ts_path),
                               engine_kw=cfg["engine"])
-        engine.build(positions_ang=pos)
+        try:
+            engine.build(positions_ang=pos)
 
-        points = []
-        if n_points > 1:
-            prefix = "umbrella" if method_dir.name == "d_umbrella" else "string"
-            # shoot THIS TS's barrier, not the global PMF maximum (a multi-step run has several)
-            barrier_s = candidate.get("barrier_s")
-            points = select_shooting_points(method_dir, prefix, cvset, n_points, barrier_s=barrier_s)
-        if points:
-            logger(f"[ts] committor distribution from {len(points)} near-barrier frames ({ts_path.name})")
-            res = committor_distribution(engine, cvset, points, b_R, b_P,
-                                         n_shots, max_steps, check_every, logger=logger)
-        else:
-            logger(f"[ts] committor shooting from candidate {ts_path.name}")
-            res = shoot_committor(engine, cvset, pos, b_R, b_P,
-                                  n_shots, max_steps, check_every, logger=logger)
-            # name by method + TS so d_umbrella/ts.rst7 and d_swarm/ts.rst7 don't collide
-            np.save(out / f"outcomes_{method_dir.name}_{ts_path.stem}.npy", np.array(res["outcomes"]))
-        res["ts"] = str(ts_path)
-        res["candidate"] = candidate or {"candidate_kind": "unspecified_structure",
-                                         "scientific_status": "candidate"}
-        res["n_shot_points_requested"] = n_points
-        res["n_shot_points_used"] = len(points) if points else 1
-        res["basin_R"], res["basin_P"] = b_R, b_P
-        logger(f"[ts] {ts_path.name}: {res['assessment']['status']}; "
-               "inspect pointwise uncertainty and censoring; TSE validation remains unassigned")
-        results.append(res)
+            points = []
+            if n_points > 1:
+                prefix = "umbrella" if method_dir.name == "d_umbrella" else "string"
+                # shoot THIS TS's barrier, not the global PMF maximum (a multi-step run has several)
+                barrier_s = candidate.get("barrier_s")
+                points = select_shooting_points(method_dir, prefix, cvset, n_points, barrier_s=barrier_s)
+            if points:
+                logger(f"[ts] committor distribution from {len(points)} near-barrier frames ({ts_path.name})")
+                res = committor_distribution(engine, cvset, points, b_R, b_P,
+                                             n_shots, max_steps, check_every, logger=logger)
+            else:
+                logger(f"[ts] committor shooting from candidate {ts_path.name}")
+                res = shoot_committor(engine, cvset, pos, b_R, b_P,
+                                      n_shots, max_steps, check_every, logger=logger)
+                # name by method + TS so d_umbrella/ts.rst7 and d_swarm/ts.rst7 don't collide
+                np.save(out / f"outcomes_{method_dir.name}_{ts_path.stem}.npy", np.array(res["outcomes"]))
+            res["ts"] = str(ts_path)
+            res["candidate"] = candidate or {"candidate_kind": "unspecified_structure",
+                                             "scientific_status": "candidate"}
+            res["n_shot_points_requested"] = n_points
+            res["n_shot_points_used"] = len(points) if points else 1
+            res["basin_R"], res["basin_P"] = b_R, b_P
+            logger(f"[ts] {ts_path.name}: {res['assessment']['status']}; "
+                   "inspect pointwise uncertainty and censoring; TSE validation remains unassigned")
+            results.append(res)
+
+        finally:
+            engine.close()
 
     atomic_write_text(out / "committor.json", json.dumps({"committor": _json_safe(results)},
                                                         indent=2, allow_nan=False))

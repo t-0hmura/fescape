@@ -417,7 +417,7 @@ def test_oniom_high_model_stays_vacuum_when_real_system_is_periodic(tmp_path):
         mm.Vec3(3, 0, 0), mm.Vec3(0, 3, 0), mm.Vec3(0, 0, 3)) * unit.nanometer)
     seen = []
     correction = build_oniom_force(top, [0, 2, 3, 4], RecordingCalculator(), prm, charge=0, spin=1)
-    assert not correction.usesPeriodicBoundaryConditions()
+    assert correction.usesPeriodicBoundaryConditions()  # live cell for imaging; ASE remains isolated
     system = mm.System()
     for _ in range(8):
         system.addParticle(12.0)
@@ -455,7 +455,7 @@ def test_oniom_force_matches_finite_difference(tmp_path):
     correction = build_oniom_force(top, ML, LennardJones(), prm, charge=0, spin=1)
     assert correction.getForceGroup() == 31
     assert correction.getName() == "FEScout ONIOM correction"
-    assert not correction.usesPeriodicBoundaryConditions()
+    assert not correction.usesPeriodicBoundaryConditions()  # this fixture has no cell
     system.addForce(correction)
     ctx = mm.Context(system, mm.VerletIntegrator(1 * unit.femtoseconds),
                      mm.Platform.getPlatformByName("Reference"))

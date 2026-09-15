@@ -119,9 +119,11 @@ def test_engine_close_drops_runtime_references():
     eng.integrator = object()
     eng.system = object()
     eng.topology = object()
+    eng._system_info = {"system": eng.system}
     eng._built = True
     eng.close()
     assert eng.context is eng.integrator is eng.system is eng.topology is None
+    assert eng._system_info == {}
     assert eng._built is False
 
 

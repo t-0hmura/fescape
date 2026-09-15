@@ -8,7 +8,7 @@
 #
 # GPU/driver: the conda-forge CUDA 12.9 stack ships cubins for sm_86 (RTX3090), sm_90 (H100) and sm_120
 # (RTX5080 Blackwell). The OpenMM CUDA platform runs where the driver is CUDA >= the toolkit (e.g. driver
-# 595); on an older driver (yayoi RTX3090 / CUDA 12.7) engine.platform: auto probes and falls back to the
+# 595); on an older driver (a CUDA 12.7 driver) engine.platform: auto probes and falls back to the
 # OpenMM OpenCL platform (MM on GPU, no CUDA PTX; the MLIP still runs on torch-CUDA). Keep engine.md_precision
 # auto (= double for ML/MM) — mixed/single NaNs the ML/MM MD on both CUDA and OpenCL.
 name: fescout
@@ -16,7 +16,7 @@ channels: [conda-forge]
 dependencies:
   - python=3.12
   - cuda-version=12.9          # pins the matching openmm + pytorch CUDA builds
-  - openmm=8.5.2
+  - openmm>=8.6.1
   - pytorch=2.12.*=cuda129*    # cubins: sm_86/90/100/120 + compute_120 PTX
   - pymbar=4.*
   - parmed=4.*
@@ -32,4 +32,5 @@ dependencies:
   - pip:
       - mace-torch>=0.3.8       # MACE backend (not on conda-forge); pins e3nn 0.4.4 (do NOT add fairchem here)
       - orb-models              # ORB backend; no e3nn dep, co-installs with the e3nn-0.4 MACE stack
-      - -e .                    # fescout itself (its own ML/MM engine — no openmm-ml)
+      - openmmml>=1.7
+      - -e .                    # fescout

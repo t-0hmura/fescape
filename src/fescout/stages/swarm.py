@@ -21,7 +21,7 @@ def swarm_output(workdir: Path) -> Path:
 
 def _optimize_string(cfg: dict, workdir: Path, logger=print):
     """Optimize the finite-temperature string and retain its final per-image seed states."""
-    from fescout.cvsetup import build_cvset, read_positions_ang
+    from fescout.cvsetup import build_cvset, read_state_ang
     from fescout.string import String
     from fescout.smwst import SMwSTRunner
     from fescout.engines.openmm_nnpmm import OpenMMEngine
@@ -36,9 +36,9 @@ def _optimize_string(cfg: dict, workdir: Path, logger=print):
     cvset = build_cvset(cfg["cvs"])
     ml_atoms = [int(a) for a in cfg["ml_region"]]
     k = float(cfg["restraint_force_k"])
-    react = read_positions_ang(rel_r, cfg["topology"])
-    prod = read_positions_ang(rel_p, cfg["topology"])
-    z0, z1 = cvset.value(react), cvset.value(prod)
+    react, box_r = read_state_ang(rel_r, cfg["topology"])
+    prod, box_p = read_state_ang(rel_p, cfg["topology"])
+    z0, z1 = cvset.value(react, box_r), cvset.value(prod, box_p)
     logger(f"[string] {len(cvset)} CVs, ML region {len(ml_atoms)} atoms; "
            f"endpoint CVs R={np.round(z0,3)} P={np.round(z1,3)}")
 

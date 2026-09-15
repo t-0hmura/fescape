@@ -20,6 +20,8 @@ def run_minimize(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Path:
     prm, system = make_system(cfg["topology"], md)
     inp = (app.AmberInpcrdFile(coords) if coords.endswith((".rst7", ".inpcrd", ".ncrst"))
            else app.PDBFile(coords))
+    from .._omm import make_input_whole
+    make_input_whole(inp, prm.topology)
     box = input_box(inp)
     if box is None:
         raise ValueError(
@@ -28,7 +30,7 @@ def run_minimize(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Path:
     # HOLD the reactive region (+ any user distance restraints) at the input geometry so minimization
     # relaxes only the solvent/environment, not the (MM-unrepresentable) reactant/product bonding.
     ref_ang = np.asarray(inp.positions.value_in_unit(unit.angstrom))
-    apply_prep_holds(system, ref_ang, cfg.get("ml_region"), md)
+    apply_prep_holds(system, ref_ang, cfg.get("ml_region"), md, np.asarray(box.value_in_unit(unit.angstrom)))
     from ..backends import resolve_md_precision
     ctx, integ, plat = build_context(system, md, cfg["engine"]["platform"], resolve_md_precision(cfg["engine"]),
                                      positions=inp.positions, box=box,

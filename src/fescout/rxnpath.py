@@ -78,10 +78,10 @@ def initial_string_from_structures(struct_paths: List[str], cvset, topology: str
     piecewise-linear (periodic-aware) path through the anchors. SMwST then optimizes from this guess —
     intermediate structures give a much better start for a multi-step reaction than a straight R->P line.
     """
-    from fescout.cvsetup import read_positions_ang
+    from fescout.cvsetup import read_state_ang
     from fescout.string import String
 
-    anchors = np.array([cvset.value(read_positions_ang(p, topology)) for p in struct_paths], float)
+    anchors = np.array([cvset.value(*read_state_ang(p, topology)) for p in struct_paths], float)
     if anchors.shape[0] < 2:
         raise ValueError("need at least 2 structures (reactant and product) for the initial path")
     segs = cvset.diff(anchors[1:], anchors[:-1])               # (n_anchor-1, nCV), periodic-aware

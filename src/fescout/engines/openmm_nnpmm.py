@@ -1,15 +1,8 @@
-"""OpenMM NNP/MM engine.
+"""OpenMM dynamics for MM, periodic ML, and mechanical-embedding ML/MM.
 
-ML/MM molecular dynamics in a **periodic solvent box** (PME), nothing frozen. The MM subsystem (AMBER
-prmtop) runs on OpenMM with PME; fescout's own additive mechanical-embedding engine (fescout.mlmm) supplies
-E_ML + E_MM + E_ML-MM — ``carve_mm_system`` removes the ML region's internal MM terms and excludes ML-ML
-nonbonded (keeping the ML-MM coupling at MM level), and a per-step ``openmm.PythonForce`` adds E_ML from the
-backend MLIP (no openmm-ml, no TorchScript / NNPOps). CV restraints are OpenMM custom forces with global
-parameters updated per iteration (no system rebuild).
-
-All heavy imports (openmm, torch, fairchem) are local so the rest of fescout imports without them. Unit
-bridge: OpenMM uses nm / kJ/mol; the SMwST/FES algorithm uses Angstrom (distance CVs), radian (torsion CVs)
-and kcal/mol force constants.
+All calculator imports are lazy. Input/recorded coordinates retain their original
+atom order; link virtual sites exist only in the OpenMM Context. CV units are
+Angstrom/radian, bias energies kcal/mol, OpenMM internal units nm/kJ/mol.
 """
 from __future__ import annotations
 
@@ -20,7 +13,7 @@ from typing import List, Optional, Sequence
 
 import numpy as np
 
-from ..backends import build_ase_calculator, resolve_md_precision, resolve_mlip, validate_engine
+from ..backends import build_ase_calculator, resolve_md_precision, resolve_mlip, resolve_mode, validate_engine
 from ..cv import CVSet
 from ..engine_defaults import ENGINE_KW, merged
 from .base import MDEngine
@@ -51,8 +44,7 @@ def _import_openmm():
 
 
 class OpenMMEngine(MDEngine):
-    """ML/MM MD engine: periodic box, PME, no freezing. mlip = 'mace' | 'uma' | 'orb' (ASE backends) or
-    'mm' (pure MM, no ML potential). See fescout.backends."""
+    """MM, ML, or ML/MM dynamics with cell-aware CVs and original-atom state I/O."""
 
     def __init__(self, cvset: CVSet, prmtop: str, ml_atoms: Sequence[int],
                  coords: Optional[str] = None, engine_kw: Optional[dict] = None):
@@ -68,6 +60,9 @@ class OpenMMEngine(MDEngine):
         self.ml_atoms = [int(a) for a in ml_atoms]
         self.cfg = merged(ENGINE_KW, engine_kw)
         validate_engine(self.cfg)
+        self.mode = resolve_mode(self.cfg)
+        if self.mode == "mm":
+            self.ml_atoms = []
         self._built = False
         self.context = None
         self.integrator = None
@@ -117,67 +112,99 @@ class OpenMMEngine(MDEngine):
             self._force_debug["step"] = 0
 
     # --- build -----------------------------------------------------------------------------------
-    def build(self, positions_ang: Optional[np.ndarray] = None) -> None:
+    def build(self, positions_ang: Optional[np.ndarray] = None, *, box_ang=None) -> None:
         mm, app, unit = _import_openmm()
 
-        prm = app.AmberPrmtopFile(self.prmtop_path)
+        if self.prmtop_path.lower().endswith((".pdb", ".cif", ".mmcif")):
+            if self.mode != "ml":
+                raise ValueError("MM and ML/MM require an AMBER parameter topology")
+            loader = app.PDBxFile if self.prmtop_path.lower().endswith((".cif", ".mmcif")) else app.PDBFile
+            prm = loader(self.prmtop_path)
+        else:
+            prm = app.AmberPrmtopFile(self.prmtop_path)
         self.topology = prm.topology
         inpcrd = None
         if self.coords_path:
             if self.coords_path.endswith((".rst7", ".inpcrd", ".ncrst")):
                 inpcrd = app.AmberInpcrdFile(self.coords_path)
+            elif self.coords_path.endswith((".cif", ".mmcif")):
+                inpcrd = app.PDBxFile(self.coords_path)
             else:
                 inpcrd = app.PDBFile(self.coords_path)
-
-        try:
-            constraints = {"HBonds": app.HBonds, "AllBonds": app.AllBonds,
-                           None: None, "None": None}[self.cfg["constraints"]]
-        except KeyError:
-            raise ValueError(f"unknown engine.constraints {self.cfg['constraints']!r}; "
-                             "use 'None' (required for ML/MM), 'HBonds', or 'AllBonds'") from None
-        # ML/MM MD is always a periodic solvent box with PME — no cluster/droplet modes, no freezing.
-        rigid_water = bool(self.cfg["rigid_water"])
-        # SETTLE is right for BULK water (OPC/TIP3P/TIP4P are parameterized AS rigid models; letting their
-        # geometry fluctuate under the prmtop's incidental bond/angle terms makes an unvalidated water model
-        # and moves the 4-point virtual site, changing the multipoles). But a water INSIDE the ML region is
-        # part of the reaction and must be free. flexibleConstraints=True keeps the bond/angle terms that
-        # createSystem would otherwise delete for a constrained bond, so removing those constraints leaves a
-        # properly parameterized flexible water rather than an unbound one.
-        ml_water = self._ml_region_water_atoms(prm.topology)
-        free_ml_water = bool(ml_water) and rigid_water
-        mm_system = prm.createSystem(
-            nonbondedMethod=app.PME,
-            nonbondedCutoff=self.cfg["nonbonded_cutoff_nm"] * unit.nanometer,
-            constraints=constraints, rigidWater=rigid_water,
-            flexibleConstraints=free_ml_water,
-        )
-        if free_ml_water:
-            drop = [i for i in range(mm_system.getNumConstraints())
-                    if {mm_system.getConstraintParameters(i)[0],
-                        mm_system.getConstraintParameters(i)[1]} & ml_water]
-            for i in reversed(drop):            # reverse order: removal renumbers every later constraint
-                mm_system.removeConstraint(i)
-            warnings.warn(
-                f"{len(ml_water)} atom(s) of {len(ml_water) // 3 or 1} water molecule(s) are inside the ML "
-                f"region; freed {len(drop)} SETTLE constraint(s) so the MLIP governs them. Bulk water stays "
-                "rigid.", stacklevel=2)
-        self._assert_ml_region_unconstrained(mm_system)
-        system = self._make_mixed_system(prm.topology, mm_system)
-        self._add_cv_restraints(system)
-        self.system = system
-
-        # Resolve the run's starting geometry BEFORE choosing a platform, so the platform probe (one force
-        # eval, in select_platform) runs on the real coordinates — an all-zero-coordinate probe collapses
-        # the ML region onto the origin and fails the MLIP forward for a reason unrelated to the platform.
         from .._omm import input_box
+        box = input_box(inpcrd) if inpcrd is not None else self.topology.getPeriodicBoxVectors()
+        if box_ang is not None:
+            box = np.asarray(box_ang, float) * unit.angstrom
         if positions_ang is not None:
-            pos = np.asarray(positions_ang, float) * NM_PER_ANG * unit.nanometer
-            box = input_box(inpcrd) if inpcrd is not None else None
+            xyz = np.asarray(positions_ang, float)
         elif inpcrd is not None:
-            pos = inpcrd.positions
-            box = input_box(inpcrd)                 # topology box for a PDB, .boxVectors for an inpcrd
+            xyz = np.asarray(inpcrd.positions.value_in_unit(unit.angstrom), float)
         else:
             raise ValueError("need positions (build(positions) or coords= file)")
+        if xyz.shape != (self.topology.getNumAtoms(), 3) or not np.isfinite(xyz).all():
+            raise ValueError("input positions must be finite and match topology atom count")
+        self._periodic = box is not None
+        self.topology.setPeriodicBoxVectors(box)
+        self._input_n_atoms = self.topology.getNumAtoms()
+        self._bonds = [(a.index, b.index) for a, b in self.topology.bonds()]
+        from ..geometry import MoleculeGraph, whole_molecules
+        self._molecule_graph = MoleculeGraph(self._input_n_atoms, self._bonds)
+        box_ang = None if box is None else np.asarray(box.value_in_unit(unit.angstrom), float)
+        # Normal MM bonded terms and LocalCoordinatesSite links assume whole molecules.
+        if self.mode != "ml":
+            xyz = whole_molecules(xyz, self._bonds, box_ang, graph=self._molecule_graph)
+        if self.mode == "ml":
+            if self.cfg["constraints"] not in (None, "None"):
+                raise ValueError("pure ML dynamics requires engine.constraints: None")
+            if any(atom.element is None for atom in self.topology.atoms()):
+                raise ValueError("pure ML input must contain physical atoms only; remove MM virtual sites and remap CV indices")
+            self.ml_atoms = list(range(self._input_n_atoms))
+            system = self._make_mixed_system(self.topology, None)
+        else:
+            if box is None:
+                raise ValueError("MM/MLMM PME requires a periodic box on the coordinate input")
+            try:
+                constraints = {"HBonds": app.HBonds, "AllBonds": app.AllBonds,
+                               None: None, "None": None}[self.cfg["constraints"]]
+            except KeyError:
+                raise ValueError("engine.constraints must be None, HBonds, or AllBonds") from None
+            ml_water = self._ml_region_water_atoms(self.topology)
+            free_ml_water = bool(ml_water) and bool(self.cfg["rigid_water"])
+            mm_system = prm.createSystem(
+                nonbondedMethod=app.PME,
+                nonbondedCutoff=self.cfg["nonbonded_cutoff_nm"] * unit.nanometer,
+                constraints=constraints, rigidWater=bool(self.cfg["rigid_water"]),
+                flexibleConstraints=free_ml_water)
+            mm_system.setDefaultPeriodicBoxVectors(*box)
+            if free_ml_water:
+                for i in reversed(range(mm_system.getNumConstraints())):
+                    p1, p2, _ = mm_system.getConstraintParameters(i)
+                    if {p1, p2} & ml_water:
+                        mm_system.removeConstraint(i)
+            self._assert_ml_region_unconstrained(mm_system)
+            if self.mode == "mlmm" and (not self.ml_atoms or len(set(self.ml_atoms)) >= self._input_n_atoms):
+                raise ValueError("ML/MM needs a nonempty proper subset ml_region; use engine.mode: ml for the full system")
+            system = self._make_mixed_system(self.topology, mm_system)
+        if box is not None:
+            system.setDefaultPeriodicBoxVectors(*box)
+        self._old_to_new = np.asarray(getattr(self, "_system_info", {}).get(
+            "oldToNew", list(range(self._input_n_atoms))), int)
+        self._add_cv_restraints(system)
+        if self.cfg["ensemble"] == "npt":
+            if not self._periodic:
+                raise ValueError("NPT requires a periodic cell")
+            barostat = mm.MonteCarloBarostat(self.cfg["pressure_bar"] * unit.bar,
+                                           self.cfg["temperature_K"] * unit.kelvin,
+                                           self.cfg["barostat_interval"])
+            if self._integrator_seed is not None:
+                barostat.setRandomNumberSeed(self._integrator_seed)
+            system.addForce(barostat)
+        self.system = system
+        self._old_to_new = np.asarray(getattr(self, "_system_info", {}).get(
+            "oldToNew", list(range(self._input_n_atoms))), int)
+        full = np.zeros((system.getNumParticles(), 3))
+        full[self._old_to_new] = xyz
+        pos = full * unit.angstrom
 
         # Create the Context on the first usable platform. The CUDA PTX error
         # (CUDA_ERROR_UNSUPPORTED_PTX_VERSION on an old driver) can fire at Context creation OR at the first
@@ -217,6 +244,7 @@ class OpenMMEngine(MDEngine):
         self.integrator = None
         self.system = None
         self.topology = None
+        self._system_info = {}  # returned System also owns PythonForce and the resident ML calculator
         self._built = False
         import gc
         gc.collect()
@@ -226,6 +254,34 @@ class OpenMMEngine(MDEngine):
                 torch.cuda.empty_cache()
         except ImportError:
             pass
+
+    def provenance(self) -> dict:
+        """Resolved model, boundary implementation and installed library identities."""
+        from importlib.metadata import PackageNotFoundError, version
+        from ..backends import resolve_model, resolve_precision
+        versions = {}
+        for package in ("fescout", "openmm", "openmmml", "ase", "fairchem-core", "mace-torch", "orb-models"):
+            try:
+                versions[package] = version(package)
+            except PackageNotFoundError:
+                pass
+        info = getattr(self, "_system_info", {})
+        result = {"mode": self.mode, "engine": self.cfg, "packages": versions,
+                  "platform": self.platform_name,
+                  "implementation": info.get("implementation", "openmm-mm" if self.mode == "mm" else "fescout-oniom"),
+                  "adapter": info.get("provenance", {}),
+                  "ml_atoms": self.ml_atoms, "input_atom_count": self._input_n_atoms}
+        if self.mode != "mm":
+            model = resolve_model(self.cfg["mlip"], self.cfg["ml_model"])
+            result.update(model=model, precision=resolve_precision(self.cfg["mlip"], self.cfg["precision"]))
+            if model and Path(model).is_file():
+                import hashlib
+                digest = hashlib.sha256()
+                with open(model, "rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                result["model_sha256"] = digest.hexdigest()
+        return result
 
     def _ml_region_water_atoms(self, topology) -> set:
         """Atom indices of every water residue that has at least one atom in the ML region.
@@ -261,6 +317,8 @@ class OpenMMEngine(MDEngine):
         total = 0
         for i in range(mm_system.getNumConstraints()):
             p1, p2, d = mm_system.getConstraintParameters(i)
+            if self.cfg.get("method", "oniom") == "qmmm" and p1 in ml and p2 in ml:
+                continue  # The upstream adapter removes constraints fully inside the ML subset.
             if p1 in ml or p2 in ml:
                 total += 1
                 if len(bad) < 5:
@@ -278,7 +336,7 @@ class OpenMMEngine(MDEngine):
 
     def _make_mixed_system(self, topology, mm_system):
         mlip = resolve_mlip(self.cfg.get("mlip", "uma"))
-        if mlip == "mm":
+        if self.mode == "mm":
             # Pure MM: no ML potential. The whole box runs at the AMBER (MM) level — for a system too
             # large for an ML region, or a purely conformational free energy along the CVs. The MM
             # topology is fixed, so an 'mm' run cannot make or break a bond.
@@ -293,17 +351,18 @@ class OpenMMEngine(MDEngine):
         if method not in ("oniom", "qmmm"):
             raise ValueError(f"unknown engine.method {method!r}; use 'oniom' (default) or 'qmmm'")
 
-        # Both names use one bounded mechanical-embedding realization:
-        #
-        #   oniom: MM(real,PBC) + ML(model,vac) - MM(model,NoCutoff)
-        #        -> [MM(real)-MM(model)]_symbolic + ML(model)
-        #   qmmm:  MM(environment + ML-MM + ML images) + ML(model)
-        #
-        # With identical real-atom parameters these are the same Hamiltonian.  Removing the model-internal
-        # terms from the MM System BEFORE Context creation is essential: a literal full-MM PythonForce
-        # subtraction materializes individually singular forces in OpenMM's signed fixed-point GPU buffer,
-        # where they can overflow before cancelling.  build_oniom_force remains the all-Reference oracle used
-        # by tests/debugging, not the production integrator path.
+        if self.mode == "ml":
+            from ..openmmml_adapter import create_ml_system
+            self._system_info = create_ml_system(topology, calc, charge, spin, force_group=31)
+            return self._system_info["system"]
+        if method == "qmmm":
+            from ..openmmml_adapter import create_mixed_system
+            self._system_info = create_mixed_system(
+                topology, mm_system, self.ml_atoms, calc, charge, spin,
+                ml_long_range=self.cfg["ml_long_range"], force_group=31,
+                link_mode=self.cfg["link_mode"])
+            return self._system_info["system"]
+        # Isolated scaled-link ML model plus the carved periodic MM residual.
         from ..mlmm import build_ml_force, carve_mm_system
         system = carve_mm_system(mm_system, self.ml_atoms)
         ml_force = build_ml_force(
@@ -318,25 +377,27 @@ class OpenMMEngine(MDEngine):
     def _add_cv_restraints(self, system) -> None:
         import openmm as mm
         self._restraint_names = []
+        mapping = getattr(self, "_old_to_new", np.arange(system.getNumParticles()))
         for i, cv in enumerate(self.cvset.cvs):
             kname = f"swfes_k_{i}"
             cname = f"swfes_c_{i}"
             if cv.kind == "distance":
                 f = mm.CustomBondForce(f"0.5*{kname}*(r-{cname})^2")
                 (a, b), = cv.atoms
-                _add_globals(f, kname, cname); f.addBond(int(a), int(b), [])
+                _add_globals(f, kname, cname); f.addBond(int(mapping[a]), int(mapping[b]), [])
             elif cv.kind == "distance_difference":
                 f = mm.CustomCompoundBondForce(
                     4, f"0.5*{kname}*((distance(p1,p2)-distance(p3,p4))-{cname})^2")
                 (a, b), (c, d) = cv.atoms
-                _add_globals(f, kname, cname); f.addBond([int(a), int(b), int(c), int(d)], [])
+                _add_globals(f, kname, cname); f.addBond([int(mapping[x]) for x in (a, b, c, d)], [])
             elif cv.kind == "torsion":
                 # periodic-safe dihedral restraint: k*(1-cos(theta-theta0)) (curvature k at the minimum)
                 f = mm.CustomTorsionForce(f"{kname}*(1-cos(theta-{cname}))")
                 (a, b, c, d), = cv.atoms
-                _add_globals(f, kname, cname); f.addTorsion(int(a), int(b), int(c), int(d), [])
+                _add_globals(f, kname, cname); f.addTorsion(*(int(mapping[x]) for x in (a, b, c, d)), [])
             else:
                 raise NotImplementedError(f"restraint for CV kind {cv.kind!r} not implemented")
+            f.setUsesPeriodicBoundaryConditions(getattr(self, "_periodic", system.usesPeriodicBoundaryConditions()))
             f.setName(f"FEScout CV restraint {i}: {cv.name}")
             f.setForceGroup(30)
             self._restraint_names.append((kname, cname))
@@ -356,12 +417,22 @@ class OpenMMEngine(MDEngine):
     # --- MDEngine interface ----------------------------------------------------------------------
     def set_positions(self, positions_ang: np.ndarray) -> None:
         from openmm import unit
-        self.context.setPositions(np.asarray(positions_ang, float) * NM_PER_ANG * unit.nanometer)
+        xyz = np.asarray(positions_ang, float)
+        if xyz.shape != (self._input_n_atoms, 3) or not np.isfinite(xyz).all():
+            raise ValueError("positions must match the original input atom count and be finite")
+        if self.mode != "ml":
+            from ..geometry import whole_molecules
+            xyz = whole_molecules(xyz, self._bonds, self.get_box(), graph=self._molecule_graph)
+        full = np.zeros((self.system.getNumParticles(), 3))
+        full[self._old_to_new] = xyz
+        self.context.setPositions(full * unit.angstrom)
+        self.context.computeVirtualSites()
 
     def get_positions(self) -> np.ndarray:
         from openmm import unit
         st = self.context.getState(getPositions=True)
-        return st.getPositions(asNumpy=True).value_in_unit(unit.nanometer) * ANG_PER_NM
+        pos = st.getPositions(asNumpy=True).value_in_unit(unit.angstrom)
+        return np.asarray(pos)[self._old_to_new].copy()
 
     def minimize(self, steps: int = 0) -> None:
         import openmm as mm
@@ -440,7 +511,7 @@ class OpenMMEngine(MDEngine):
             "label": cfg["label"],
             "step": cfg["step"],
             "capture": cfg["capture"],
-            "cv": np.asarray(self.cvset.value(positions), float).tolist(),
+            "cv": np.asarray(self.cvset.value(positions, box), float).tolist(),
             "components": {
                 name: {
                     "energy_kjmol": values["energy_kjmol"],
@@ -645,14 +716,29 @@ class OpenMMEngine(MDEngine):
             }, fh, indent=2, sort_keys=True)
 
     def cv(self) -> np.ndarray:
-        return self.cvset.value(self.get_positions())
+        return self.cvset.value(self.get_positions(), self.get_box())
 
     def potential_energy(self) -> float:
         from openmm import unit
         e = self.context.getState(getEnergy=True).getPotentialEnergy()
         return e.value_in_unit(unit.kilocalorie_per_mole)
 
+    def set_box(self, box_ang) -> None:
+        from openmm import unit
+        if box_ang is None:
+            if self._periodic:
+                raise ValueError("cannot remove the cell from a periodic engine")
+            return
+        if not self._periodic:
+            raise ValueError("cannot add a cell after building a nonperiodic engine")
+        box = np.asarray(box_ang, float)
+        if box.shape != (3, 3) or not np.isfinite(box).all() or np.linalg.det(box) <= 0:
+            raise ValueError("box must be finite right-handed (3,3) vectors in Angstrom")
+        self.context.setPeriodicBoxVectors(*(box * unit.angstrom))
+
     def get_box(self):
+        if not getattr(self, "_periodic", True):
+            return None
         from openmm import unit
         bv = self.context.getState().getPeriodicBoxVectors(asNumpy=True)
         return np.array(bv.value_in_unit(unit.angstrom))
@@ -665,21 +751,23 @@ class OpenMMEngine(MDEngine):
         box = np.asarray(st.getPeriodicBoxVectors(asNumpy=True).value_in_unit(unit.angstrom), float)
         energy = (float(st.getPotentialEnergy().value_in_unit(unit.kilocalorie_per_mole))
                   if include_energy else None)
-        return {"positions": pos, "box": box, "cv": np.asarray(self.cvset.value(pos), float),
+        pos = pos[getattr(self, "_old_to_new", np.arange(len(pos)))]
+        box = box if getattr(self, "_periodic", True) else None
+        return {"positions": pos, "box": box, "cv": np.asarray(self.cvset.value(pos, box), float),
                 "energy": energy}
 
     def save_state(self):
         from openmm import unit
         st = self.context.getState(getPositions=True)
-        pos = np.array(st.getPositions(asNumpy=True).value_in_unit(unit.nanometer))
-        bv = self.context.getState().getPeriodicBoxVectors(asNumpy=True)
-        return (pos, np.array(bv.value_in_unit(unit.nanometer)))
+        pos = np.array(st.getPositions(asNumpy=True).value_in_unit(unit.nanometer))[self._old_to_new]
+        box = self.get_box()
+        return (pos, None if box is None else box * NM_PER_ANG)
 
     def load_state(self, state) -> None:
         from openmm import unit
         pos, box = state
-        self.context.setPeriodicBoxVectors(*(box * unit.nanometer))
-        self.context.setPositions(pos * unit.nanometer)
+        self.set_box(None if box is None else np.asarray(box) * ANG_PER_NM)
+        self.set_positions(np.asarray(pos) * ANG_PER_NM)
 
     # --- persistence, so independent processes can share one chained initialization ----------------
     # The chained restrained equilibration that seeds umbrella windows is inherently serial (window i
@@ -689,7 +777,8 @@ class OpenMMEngine(MDEngine):
     def save_state_to(state, path) -> None:
         from ..fes import atomic_save_npz
         pos, box = state
-        atomic_save_npz(Path(path), positions_nm=np.asarray(pos, float), box_nm=np.asarray(box, float))
+        atomic_save_npz(Path(path), positions_nm=np.asarray(pos, float),
+                        box_nm=np.empty((0, 3)) if box is None else np.asarray(box, float))
 
     @staticmethod
     def load_state_from(path):
@@ -699,7 +788,8 @@ class OpenMMEngine(MDEngine):
                 f"no seed state at {p}. Run the preparation step (MM prep + chained window "
                 "initialization) before launching per-window array tasks.")
         d = np.load(p)
-        return (np.asarray(d["positions_nm"], float), np.asarray(d["box_nm"], float))
+        box = np.asarray(d["box_nm"], float)
+        return (np.asarray(d["positions_nm"], float), None if box.size == 0 else box)
 
 
 def _add_globals(force, kname, cname):

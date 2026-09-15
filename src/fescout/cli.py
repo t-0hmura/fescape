@@ -20,7 +20,7 @@ cvs:                           # fescout collective variables
   - {kind: distance, atoms: [[0, 1]], name: cv0}
   - {kind: distance, atoms: [[2, 3]], name: cv1}
 
-md:                            # MM endpoint prep (OpenMM, full PME box, nothing frozen)
+md:                            # MM endpoint prep; reactive-region hold applies only to ML/MM
   minimize:    {steps: 5000}
   equilibrate: {nvt_ps: 50, restraint_weights: [10,10,5,2,1,0.5,0.2,0.1], per_stage_ps: 25}
   release:     {ps: 200}
@@ -37,7 +37,7 @@ md:                            # MM endpoint prep (OpenMM, full PME box, nothing
 # precision (MLIP model): auto = fp32 (all backends; MD default, ~1.6-2.3x faster than fp64, no Hessian
 #   here) | fp32 | fp64. fp64 is the higher-accuracy opt-in; keep md_precision auto either way.
 # md_precision (OpenMM platform): auto = double for ML/MM, mixed for mm | double | mixed | single
-engine: {mlip: mace, ml_model: MACE-OMOL-0, precision: auto, mlip_compile: false, md_precision: auto, platform: auto, timestep_fs: 0.5, temperature_K: 300, charge: 0, spin: 1}
+engine: {mode: mlmm, method: qmmm, link_mode: fixed, ensemble: nvt, mlip: mace, ml_model: MACE-OMOL-0, precision: auto, mlip_compile: false, md_precision: auto, platform: auto, timestep_fs: 0.5, temperature_K: 300, charge: 0, spin: 1}
 smwst:  {n_images: 16, n_iterations: 60}            # `string` method only
 swarm:  {n_swarm: 20, swarm_steps: 20, equil_steps: 2000, initialize_method: steered_md, steer_steps: 2000, steer_stages: 20, seed_check_stride: 50, seed_max_spacing_fraction: 0.5}
 fes:    {window_force: 60, window_steps: 200000, n_bins_s: 50, sample_stride: 10, record_stride: 10, energy_stride: 0, decorrelate: true, min_effective_samples: 50, min_neighbor_overlap: 0.03, require_internal_maximum: true}
@@ -50,7 +50,7 @@ fes:    {window_force: 60, window_steps: 200000, n_bins_s: 50, sample_stride: 10
 #   segments:
 #     - {from_cv: [1.43, 3.30], to_cv: [2.80, 1.54], n_windows: 16}
 
-# `ts` (committor): shoot unbiased trajectories from the TS, classify into the R / P basins (pB ~ 0.5 = TS)
+# `ts`: unbiased shooting from PMF candidates; inspect pointwise pB, uncertainty and censoring
 # committor:
 #   basin_R: {cv: cv0, op: '<', val: 1.8}
 #   basin_P: {cv: cv0, op: '>', val: 2.5}
@@ -64,13 +64,28 @@ fes:    {window_force: 60, window_steps: 200000, n_bins_s: 50, sample_stride: 10
 def main() -> None:
     """FEScout — Free Energy Surface Calculation via string Optimization, Umbrella sampling, and TS validation.
 
-    ML/MM reaction FES from MD-ready endpoints (MM prep -> ML/MM swarm-string FES).
+    MM, ML or ML/MM dynamics and reaction free energies from prepared structures.
     """
 
 
 @main.command()
 def version() -> None:
     click.echo(f"fescout {__version__}")
+
+
+@main.command()
+@click.option("-c", "--config", required=True)
+@click.option("-w", "--workdir", required=True)
+@click.option("--steps", type=click.IntRange(min=1), required=True)
+@click.option("--record-stride", type=click.IntRange(min=1), default=100)
+@click.option("--seed", type=click.IntRange(min=1), default=20260915)
+@click.option("--minimize", is_flag=True, help="minimize with the selected Hamiltonian before MD")
+def md(config, workdir, steps, record_stride, seed, minimize):
+    """Unbiased MM, ML, or ML/MM dynamics; product and CVs are optional."""
+    from .config import load_config
+    from .md import run_md
+    run_md(load_config(config, require_product=False), workdir, steps=steps,
+           record_stride=record_stride, seed=seed, minimize=minimize, logger=click.echo)
 
 
 @main.command()

@@ -26,13 +26,13 @@ from .cv import CollectiveVariable, CVSet
 from .geometry import minimum_image
 
 
-def build_cvset(specs: List[dict]) -> CVSet:
+def build_cvset(specs: List[dict], *, allow_empty: bool = False) -> CVSet:
     cvs = []
     for sp in specs:
         atoms = [tuple(int(a) for a in grp) for grp in sp["atoms"]]
         kw = {k: sp[k] for k in ("name", "r0", "nn", "mm", "period") if k in sp}
         cvs.append(CollectiveVariable(sp["kind"], atoms, **kw))
-    return CVSet(cvs)
+    return CVSet(cvs, allow_empty=allow_empty)
 
 
 def _parmed():
@@ -281,7 +281,11 @@ def _box_vectors_ang(parm) -> np.ndarray | None:
     """Read a ParmEd structure's current cell as three row vectors in Angstrom."""
     vectors = getattr(parm, "box_vectors", None)
     if vectors is None:
-        return None
+        box = getattr(parm, "box", None)
+        if box is None:
+            return None
+        from parmed.geometry import box_lengths_and_angles_to_vectors
+        vectors = box_lengths_and_angles_to_vectors(*np.asarray(box, float).reshape(6))
     return np.asarray(vectors.value_in_unit(_parmed().unit.angstrom), dtype=float)
 
 
@@ -291,10 +295,17 @@ def read_state_ang(coord_path: str, topology: str) -> tuple[np.ndarray, np.ndarr
     Cell vectors are rows. ParmEd gives a coordinate-file box precedence over
     topology box metadata; ``None`` means the loaded structure has neither.
     """
-    parm = _parmed().load_file(topology, xyz=coord_path)
+    if str(topology).lower().endswith((".pdb", ".cif", ".mmcif")):
+        # Structure parsers do not accept the Amber-only xyz keyword.
+        parm = _parmed().load_file(coord_path)
+    else:
+        parm = _parmed().load_file(topology, xyz=coord_path)
     if parm.coordinates is None:
         raise ValueError(f"no coordinates read from {coord_path}")
-    return np.asarray(parm.coordinates, float), _box_vectors_ang(parm)
+    positions = np.asarray(parm.coordinates, float)
+    if positions.ndim == 3 and positions.shape[0] == 1:
+        positions = positions[0]
+    return positions, _box_vectors_ang(parm)
 
 
 def read_positions_ang(coord_path: str, topology: str) -> np.ndarray:

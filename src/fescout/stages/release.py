@@ -34,7 +34,8 @@ def run_release(cfg: dict, endpoint: str, workdir: Path, logger=print) -> Path:
     # hold the reactive region (+ any user distance restraints) so the unrestrained NPT relaxes only the
     # solvent, not the reactive geometry (release was the main endpoint-drift source without this)
     ref_ang = np.asarray(inp.positions.value_in_unit(unit.angstrom))
-    apply_prep_holds(system, ref_ang, cfg.get("ml_region"), md)
+    box = inp.boxVectors
+    apply_prep_holds(system, ref_ang, cfg.get("ml_region"), md, np.asarray(box.value_in_unit(unit.angstrom)))
     md_dt = dict(md); md_dt["timestep_fs"] = dt
     from ..backends import resolve_md_precision
     ctx, integ, plat = build_context(system, md_dt, cfg["engine"]["platform"], resolve_md_precision(cfg["engine"]),

@@ -177,18 +177,26 @@ def _resolve_engine_charge(cfg: Dict[str, Any]) -> None:
         raise ValueError(f"engine.spin must be a positive integer multiplicity, got {sp!r}.")
 
 
-def load_config(path: str) -> Dict[str, Any]:
+def load_config(path: str, *, require_product: bool = True) -> Dict[str, Any]:
     with open(path) as fh:
         cfg = yaml.safe_load(fh) or {}
-    from .backends import resolve_mlip
+    from .backends import resolve_mlip, resolve_mode
     mlip = resolve_mlip((cfg.get("engine") or {}).get("mlip", "uma"))
-    required = ["topology", "reactant", "product", "cvs"]
-    if mlip != "mm":
+    mode = resolve_mode(cfg.get("engine") or {})
+    required = ["reactant"]
+    if mode != "ml":
+        required.append("topology")
+    if require_product:
+        required.extend(["product", "cvs"])
+    if mode == "mlmm":
         required.append("ml_region")   # a pure-MM run defines no ML region
     for key in required:
         if key not in cfg:
             raise ValueError(f"system.yaml missing required key: {key!r}")
     cfg.setdefault("ml_region", [])
+    cfg.setdefault("topology", cfg["reactant"])
+    cfg.setdefault("product", cfg["reactant"])
+    cfg.setdefault("cvs", [])
     # Validate the RAW user blocks before deep_merge hides typos: reject unknown keys (a misspelled
     # engine.charge is otherwise dropped -> wrong charge, no error) and check CV kind/arity.
     for _blk in ("engine", "smwst", "swarm", "fes", "committor"):
@@ -199,12 +207,43 @@ def load_config(path: str) -> Dict[str, Any]:
     raw_fes = cfg.get("fes")  # capture the user's fes block before defaults are merged in
     cfg["md"] = deep_merge(MD_KW, cfg.get("md"))
     cfg["engine"] = deep_merge(ENGINE_KW, cfg.get("engine"))
+    cfg["engine"]["mode"] = mode
+    prep = cfg["md"].get("preparation", "auto")
+    if prep == "auto":
+        prep = "input" if mode == "ml" else "mm"
+    if prep not in ("mm", "input"):
+        raise ValueError("md.preparation must be 'auto', 'mm', or 'input'")
+    if mode == "ml" and prep == "mm":
+        raise ValueError("engine.mode: ml uses md.preparation: input; pre-equilibrate with fescout md")
+    cfg["md"]["preparation"] = prep
     from .backends import validate_engine
     validate_engine(cfg["engine"])   # fail early on a bad mlip / precision / md_precision
     cfg["smwst"] = deep_merge(SMWST_KW, cfg.get("smwst"))
     cfg["swarm"] = deep_merge(SWARM_KW, cfg.get("swarm"))
     cfg["fes"] = deep_merge(FES_KW, raw_fes)
     cfg["committor"] = deep_merge(COMMITTOR_KW, cfg.get("committor"))
+    def validate_window_force(value, name):
+        if isinstance(value, bool):
+            raise ValueError(f"{name} must be a positive scalar or one value per CV")
+        try:
+            arr = np.asarray(value, float)
+        except (ValueError, TypeError):
+            raise ValueError(f"{name} must be numeric") from None
+        if arr.ndim > 1 or (arr.ndim == 1 and arr.shape != (len(cfg["cvs"]),)) or not np.isfinite(arr).all() or np.any(arr <= 0):
+            raise ValueError(f"{name} must be a positive finite scalar or one value per CV")
+    validate_window_force(cfg["fes"]["window_force"], "fes.window_force")
+    force_overrides = cfg["fes"].get("window_force_by_index")
+    if force_overrides is not None:
+        if not isinstance(force_overrides, dict):
+            raise ValueError("fes.window_force_by_index must be a mapping")
+        seen = set()
+        for index, value in force_overrides.items():
+            if isinstance(index, bool) or not ((isinstance(index, int) and index >= 0) or (isinstance(index, str) and index.isdigit())):
+                raise ValueError("fes.window_force_by_index keys must be nonnegative integers")
+            if int(index) in seen:
+                raise ValueError("fes.window_force_by_index repeats a window index")
+            seen.add(int(index))
+            validate_window_force(value, f"fes.window_force_by_index[{index}]")
     _seed_force = cfg.get("restraint_force_k", RESTRAINT_FORCE_K)
     if (isinstance(_seed_force, bool) or not isinstance(_seed_force, (int, float)) or
             not np.isfinite(_seed_force) or _seed_force <= 0):
@@ -238,11 +277,6 @@ def load_config(path: str) -> Dict[str, Any]:
         raise ValueError(f"fes.mbar_device {cfg['fes']['mbar_device']!r} must be 'auto', 'gpu', or 'cpu'.")
     _steps = cfg["fes"].get("window_steps")
     _equil = cfg["fes"].get("window_equil_steps")
-    _window_force = cfg["fes"].get("window_force")
-    if (isinstance(_window_force, bool) or not isinstance(_window_force, (int, float)) or
-            not np.isfinite(_window_force) or _window_force <= 0):
-        raise ValueError(
-            f"fes.window_force must be positive and finite, got {_window_force!r}.")
     if isinstance(_steps, bool) or not isinstance(_steps, int) or _steps <= 0:
         raise ValueError(f"fes.window_steps must be a positive integer, got {_steps!r}.")
     if isinstance(_equil, bool) or not isinstance(_equil, int) or _equil < 0:
@@ -322,9 +356,22 @@ def load_config(path: str) -> Dict[str, Any]:
     # {model_pdb}; the coordinate-based forms ({within}/{model_pdb}) define the region from the REACTANT
     # geometry (one fixed set for R and P). The resolved list is part of every stage's fingerprint, so a
     # changed reactant / region re-resolves rather than reusing a stale set.
-    cfg["ml_region"] = _resolve_ml_region_union(cfg)
+    if cfg.get("intermediates"):
+        cfg["intermediates"] = [p if os.path.isabs(p) else os.path.join(cfg["_root"], p)
+                                for p in cfg["intermediates"]]
+    cfg["ml_region"] = _resolve_ml_region_union(cfg) if mode == "mlmm" else []
     _validate_atom_indices(cfg)   # best-effort CV + ml_region bounds check (skipped if topology unloadable)
-    _resolve_engine_charge(cfg)   # engine.charge: auto -> residue-formal-charge; warn on an explicit mismatch
+    if mode == "ml":
+        charge = cfg["engine"].get("charge", "auto")
+        if charge == "auto":
+            raise ValueError("pure ML requires an explicit integer engine.charge for the complete system")
+        spin = cfg["engine"].get("spin", 1)
+        if isinstance(charge, bool) or not isinstance(charge, int):
+            raise ValueError("engine.charge must be an integer")
+        if isinstance(spin, bool) or not isinstance(spin, int) or spin < 1:
+            raise ValueError("engine.spin must be a positive integer multiplicity")
+    else:
+        _resolve_engine_charge(cfg)
     # `string`-only: optional initial-path intermediate structures (resolved like the endpoints)
     if cfg.get("intermediates"):
         cfg["intermediates"] = [p if os.path.isabs(p) else os.path.join(cfg["_root"], p)

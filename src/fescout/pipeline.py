@@ -83,7 +83,7 @@ def _sig(path):
 
 
 def _hash(obj) -> str:
-    return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps(json.loads(json.dumps(obj, default=str)), sort_keys=True).encode()).hexdigest()[:16]
 
 
 def _engine_fingerprint(engine: dict) -> dict:
@@ -104,7 +104,7 @@ def _expected_fp(cfg: dict, workdir: Path, stage: str, man: dict) -> str:
     eng = cfg.get("engine") or {}
     common_md = {k: md.get(k) for k in ("temperature_K", "pressure_bar", "friction_per_ps",
                                         "nonbonded_cutoff_nm", "constraints", "restraint_mask",
-                                        "freeze_ml_region", "ml_restraint_k", "restraints")}
+                                        "freeze_ml_region", "ml_restraint_k", "restraints", "preparation")}
     common_md["ml_region"] = cfg.get("ml_region")   # the ML-restraint set is part of the MM-prep identity
     # MM prep runs at the OpenMM platform precision (engine.md_precision), NOT the MLIP model precision
     # (engine.precision) — the prep box has no ML potential. Fingerprint the RESOLVED md_precision (not the
@@ -180,6 +180,10 @@ def _downstream(stage: str) -> List[str]:
 # --- stage execution ----------------------------------------------------------------------------------
 def _run_one_stage(cfg: dict, wd: Path, stage: str, do_fes: bool, logger) -> None:
     from .stages import minimize, equilibrate, release, swarm
+    if cfg.get("md", {}).get("preparation") == "input" and stage in ("minimize", "equilibrate", "release"):
+        from .stages.prepared import copy_prepared_endpoints
+        copy_prepared_endpoints(cfg, wd, stage, logger)
+        return
     if stage == "minimize":
         for ep in ("R", "P"):
             minimize.run_minimize(cfg, ep, wd, logger)

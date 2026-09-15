@@ -176,6 +176,10 @@ class SMwSTRunner:
                 seed_state=self.image_states[i] if self.image_states else None,
                 drift_clip=self.sw["drift_clip"],
             )
+            if res.n_used == 0:
+                raise RuntimeError(
+                    f"string image {i}: no usable swarm trajectories; zero accepted samples "
+                    "cannot establish zero drift or convergence")
             self.image_states[i] = res.equil_state
             drifts[i] = res.drift
             n_rej += res.n_rejected

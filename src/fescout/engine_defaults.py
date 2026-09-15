@@ -44,10 +44,15 @@ SWARM_KW: Dict[str, Any] = {
 # --- MD engine (OpenMM NNP/MM) -----------------------------------------------------------------
 ENGINE_KW: Dict[str, Any] = {
     "backend": "openmm",
+    "mode": "auto",         # mm | ml | mlmm; auto selects mm for mlip:mm, otherwise mlmm
+    "ensemble": "nvt",      # nvt | npt; applies to production MD and biased sampling
+    "pressure_bar": 1.0,
+    "barostat_interval": 25,
+    "ml_long_range": False, # qmmm: whether the ML model itself includes Ewald/PME electrostatics
+    "link_mode": "fixed",   # qmmm: fixed ML-H length | scaled ML-MM displacement
     "mlip": "uma",          # "mace" | "uma" | "orb" | "mm" (pure MM, no ML potential); ML backends
                             # run through fescout's per-step PythonForce — see fescout.mlmm.
-    "method": "oniom",     # "oniom" (symbolically cancelled subtractive form, default) |
-                           # "qmmm" (equivalent additive mechanical-embedding form)
+    "method": "oniom",     # qmmm: upstream fixed-distance link H; oniom: scaled-link isolated model
     "embedding": "mechanical",  # only supported embedding; retained as an explicit compatibility setting
     "ml_model": None,        # backend model name; None => backend default (MACE-OMOL-0 / uma-s-1p2 /
                              # orb_v3_conservative_omol). See fescout.backends.DEFAULT_MODEL.
@@ -95,6 +100,7 @@ ENGINE_KW: Dict[str, Any] = {
 FES_KW: Dict[str, Any] = {
     "estimator": "mbar",     # "mbar" (umbrella along string) | "meanforce" (TI along string)
     "window_force": 20.0,    # umbrella force constant (kcal/mol/Å^2 for distance CVs)
+    "window_force_by_index": None,  # {window: scalar or one value per CV}; overrides window_force
     "window_steps": 100000,  # production steps per umbrella window (~0.2 ns at 2 fs)
     "window_steps_by_index": None,  # optional {index: steps} override, so a barrier region can be sampled
                                     # longer than a flat basin without lengthening every window

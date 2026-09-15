@@ -13,7 +13,7 @@ channels: [conda-forge]
 dependencies:
   - python=3.12
   - cuda-version=12.9
-  - openmm=8.5.2
+  - openmm>=8.6.1
   - pymbar=4.*
   - parmed=4.*
   - ase=3.*
@@ -27,4 +27,5 @@ dependencies:
   - pip:
       - fairchem-core>=2.0      # UMA backend; pulls its own torch + e3nn 0.6
       - orb-models              # ORB backend; no e3nn dep, co-installs with the e3nn-0.6 fairchem stack
-      - -e .                    # fescout itself (its own ML/MM engine — no openmm-ml)
+      - openmmml>=1.7
+      - -e .                    # fescout

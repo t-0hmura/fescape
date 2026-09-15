@@ -54,6 +54,19 @@ def input_box(inp):
     return box
 
 
+def make_input_whole(inp, topology):
+    """Repair wrapped bonded molecules before ordinary MM bonded evaluation."""
+    from openmm import unit
+    from .geometry import whole_molecules
+    box = input_box(inp)
+    if box is not None:
+        pos = np.asarray(inp.positions.value_in_unit(unit.angstrom), float)
+        bonds = [(a.index, b.index) for a, b in topology.bonds()]
+        xyz = whole_molecules(pos, bonds, np.asarray(box.value_in_unit(unit.angstrom), float))
+        inp.positions = xyz * unit.angstrom
+    return inp
+
+
 def solute_heavy_indices(topology) -> List[int]:
     """Non-solvent, non-ion, non-hydrogen atom indices (for equilibration restraints).
 
@@ -110,7 +123,7 @@ def add_ml_restraint(system, ref_positions_ang: np.ndarray, ml_atoms: List[int],
     return f
 
 
-def add_distance_restraints(system, ref_positions_ang: np.ndarray, restraints):
+def add_distance_restraints(system, ref_positions_ang: np.ndarray, restraints, box_ang=None):
     """Optional harmonic distance restraints during MM prep (hold a forming/breaking bond at a value).
     Each entry: ``{atoms: [i, j], k: <kcal/mol/Ang^2>, r0: <Ang, optional>}``; when ``r0`` is omitted it
     is taken from THIS endpoint's input geometry, so the reactant holds its distance and the product holds
@@ -120,18 +133,23 @@ def add_distance_restraints(system, ref_positions_ang: np.ndarray, restraints):
     mm, app, unit = _omm()
     ref = np.asarray(ref_positions_ang, float)
     f = mm.CustomBondForce("0.5*k*(r-r0)^2")
+    periodic = system.usesPeriodicBoundaryConditions()
+    f.setUsesPeriodicBoundaryConditions(periodic)
+    if periodic and box_ang is None:
+        box_ang = np.asarray(system.getDefaultPeriodicBoxVectors().value_in_unit(unit.angstrom))
+    from .geometry import minimum_image
     f.addPerBondParameter("k")
     f.addPerBondParameter("r0")
     for rr in restraints:
         i, j = int(rr["atoms"][0]), int(rr["atoms"][1])
-        r0_ang = float(rr["r0"]) if rr.get("r0") is not None else float(np.linalg.norm(ref[i] - ref[j]))
+        r0_ang = float(rr["r0"]) if rr.get("r0") is not None else float(np.linalg.norm(minimum_image(ref[i] - ref[j], box_ang)))
         k_kjnm2 = float(rr.get("k", 20.0)) * KPOS_KCALA2_TO_KJNM2
         f.addBond(i, j, [k_kjnm2, r0_ang * NM_PER_ANG])
     system.addForce(f)
     return f
 
 
-def apply_prep_holds(system, ref_positions_ang, ml_atoms, md_cfg: dict):
+def apply_prep_holds(system, ref_positions_ang, ml_atoms, md_cfg: dict, box_ang=None):
     """Hold the reactive region during MM prep so only the solvent/environment relaxes. Default = FREEZE
     the ml_region (particle mass 0): the reactant's not-yet-formed bond sits at the MM equilibrium length,
     and the MM bonded force (~hundreds of kcal/mol/Ang^2) overpowers any soft restraint, so freezing is the
@@ -144,7 +162,7 @@ def apply_prep_holds(system, ref_positions_ang, ml_atoms, md_cfg: dict):
             system.setParticleMass(i, 0.0)
     else:
         add_ml_restraint(system, ref_positions_ang, ml_atoms, float(md_cfg.get("ml_restraint_k", 10.0)))
-    add_distance_restraints(system, ref_positions_ang, md_cfg.get("restraints"))
+    add_distance_restraints(system, ref_positions_ang, md_cfg.get("restraints"), box_ang)
 
 
 def select_platform(system, make_integrator, *, candidates, precision, positions=None, box=None,
@@ -179,6 +197,7 @@ def select_platform(system, make_integrator, *, candidates, precision, positions
                 ctx.setPositions(positions)
             if box is not None:
                 ctx.setPeriodicBoxVectors(*box)
+            ctx.computeVirtualSites()
             ctx.getState(getEnergy=True)   # PROBE: forces kernel-module load + one force eval on real coords
             return ctx, integ, name
         except Exception as exc:
