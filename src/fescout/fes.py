@@ -282,37 +282,16 @@ def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
     except Exception as exc:  # pragma: no cover - exercised only without pymbar
         raise ImportError("fes_mbar requires pymbar (pip install pymbar)") from exc
 
-    kT = KB_KCAL * cfg["temperature_K"]
-    K = len(samples)
     centers = np.asarray(centers, float)
-    if centers.shape != (K, len(cvset)):
-        raise ValueError(f"centers must have shape ({K}, {len(cvset)}), got {centers.shape}")
-    forces = window_force_table(cfg, K, len(cvset), default=k)
-    samples, series_diag = _decorrelate_umbrella_samples(
-        samples, centers, forces, cvset, cfg, timeseries)
-
-    z_n = np.concatenate(samples, axis=0)               # (N, nCV)
-    N_k = np.array([len(s) for s in samples])
+    z_n, u_kn, N_k, forces, kT, series_diag = _prepare_umbrella_mbar(
+        samples, centers, k, cvset, cfg, timeseries)
     N = z_n.shape[0]
-
-    # reduced bias of every sample in every window. This MUST match the restraint energy actually
-    # applied by the engine (engines/openmm_nnpmm.py): distance / distance_difference use a harmonic
-    # 0.5 k (z-c)^2, but a torsion is restrained periodic-safely as k (1-cos(z-c)) — using the harmonic
-    # form for torsion biases would mis-weight every angular window. Branch per CV kind.
-    u_kn = np.zeros((K, N))
-    for kk in range(K):
-        u_kn[kk] = umbrella_bias_energy(z_n, centers[kk], forces[kk], cvset) / kT
 
     lam = lam if lam is not None else (cfg["pcv_lambda"] or auto_lambda(String(centers, cvset.periods)))
     s_n, _ = path_cv(z_n, centers, lam, cvset)
 
     fes = FES(u_kn, N_k, verbose=False)
     mbar = fes.get_mbar()
-    overlap = mbar.compute_overlap()
-    overlap_matrix = np.asarray(overlap["matrix"], float)
-    adjacent_overlap = (np.minimum(np.diag(overlap_matrix, 1), np.diag(overlap_matrix, -1))
-                        if K > 1 else np.empty(0, float))
-    mbar_neff = np.asarray(mbar.compute_effective_sample_number(), float)
     u_n = np.zeros(N)  # unbiased reference state
     edges = np.linspace(0.0, 1.0, cfg["n_bins_s"] + 1)
     fes.generate_fes(u_n, s_n, fes_type="histogram", histogram_parameters={"bin_edges": edges})
@@ -328,10 +307,8 @@ def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
     dF_s[pop] = res.get("df_i", np.zeros_like(res["f_i"])) * kT
     out = {
         "s": centers_s, "F_s": F_s, "dF_s": dF_s, "lambda": lam, "kT": kT,
-        "populated_s": pop, "overlap_matrix": overlap_matrix,
-        "adjacent_overlap": adjacent_overlap,
-        "overlap_scalar": float(overlap["scalar"]),
-        "mbar_effective_samples": mbar_neff,
+        "populated_s": pop,
+        **_mbar_diagnostics(mbar, len(N_k)),
         "window_force_constants": forces,
         **series_diag,
     }
@@ -361,9 +338,102 @@ def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
     return out
 
 
+def reweight_umbrella_samples(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
+                              fes_kw: dict | None = None) -> dict:
+    """Unbiased configurational weights for stationary umbrella recordings, via PyMBAR.
+
+    Supply the CV rows of the *coordinate recordings* in their original order, grouped by window.
+    Each returned ``cv[n]`` is exactly ``samples[sample_windows[n]][sample_indices[n]]``;
+    equilibration removal and subsampling never lose that mapping. Do not apply these weights to a
+    different CV/frame stream (``sample_stride`` and ``record_stride`` may differ).
+
+    All windows must have samples and share the same physical Hamiltonian and thermodynamic state,
+    differing only by the known umbrella biases. The original positive ``temperature_K`` must be
+    explicitly supplied in ``fes_kw`` and ``k`` must be known. Common physical energy terms cancel
+    in MBAR, leaving the harmonic/cosine biases and an unsampled zero-bias target. ``weights`` are
+    PyMBAR's normalized target ``W_nk`` column, not weights for individual committor shot outcomes.
+
+    ``N_k`` and overlap/effective-sample diagnostics describe the sampled windows; the unbiased target
+    has ``target_effective_samples``. Bias-energy decorrelation and weight ESS do not establish
+    equilibration of every molecular degree of freedom or coverage outside the sampled region.
+    """
+    if fes_kw is None or fes_kw.get("temperature_K") is None:
+        raise ValueError("reweight_umbrella_samples requires the recorded temperature_K")
+    if k is None:
+        raise ValueError("reweight_umbrella_samples requires the recorded umbrella force constants")
+    cfg = merged(FES_KW, fes_kw)
+    _configure_mbar_device(cfg["mbar_device"])
+    try:
+        from pymbar import MBAR, timeseries
+    except Exception as exc:  # pragma: no cover - exercised only without pymbar
+        raise ImportError("reweight_umbrella_samples requires pymbar (pip install pymbar)") from exc
+
+    z_n, u_kn, N_k, forces, kT, series_diag = _prepare_umbrella_mbar(
+        samples, centers, k, cvset, cfg, timeseries)
+    # N_k=0 is the documented PyMBAR API for an unsampled thermodynamic state. The common physical
+    # reduced potential was removed from *all* rows, so the unbiased target has zero remaining bias.
+    mbar = MBAR(np.vstack([u_kn, np.zeros(len(z_n))]), np.append(N_k, 0), verbose=False)
+    weights = np.asarray(mbar.W_nk[:, -1], float)
+    if (not np.all(np.isfinite(weights)) or np.any(weights < 0)
+            or not np.isclose(weights.sum(), 1.0)):
+        raise RuntimeError("MBAR returned invalid normalized configurational weights")
+    return {
+        "cv": z_n, "weights": weights, "N_k": N_k, "kT": kT,
+        "window_force_constants": forces,
+        **series_diag,
+        **_mbar_diagnostics(mbar, len(N_k)),
+    }
+
+
+def _prepare_umbrella_mbar(samples, centers, k, cvset, cfg, timeseries):
+    """Shared validation, original-row selection, and exact reduced umbrella energies."""
+    temperature = cfg["temperature_K"]
+    if (temperature is None or not np.isscalar(temperature)
+            or not np.isfinite(temperature) or temperature <= 0):
+        raise ValueError("umbrella temperature_K must be positive and finite")
+    kT = KB_KCAL * temperature
+    K = len(samples)
+    centers = np.asarray(centers, float)
+    if K == 0 or len(cvset) == 0:
+        raise ValueError("umbrella reweighting requires at least one window and one CV")
+    if centers.shape != (K, len(cvset)):
+        raise ValueError(f"centers must have shape ({K}, {len(cvset)}), got {centers.shape}")
+    if not np.all(np.isfinite(centers)):
+        raise ValueError("umbrella centers must be finite")
+    forces = window_force_table(cfg, K, len(cvset), default=k)
+    samples, series_diag = _decorrelate_umbrella_samples(
+        samples, centers, forces, cvset, cfg, timeseries)
+    z_n = np.concatenate(samples, axis=0)
+    N_k = np.asarray([len(s) for s in samples], int)
+    # This is also the engine's bias: harmonic distance/distance_difference and cosine torsions,
+    # including per-window/per-CV force overrides. No physical-energy evaluations are needed.
+    u_kn = np.asarray([umbrella_bias_energy(z_n, centers[i], forces[i], cvset) / kT
+                       for i in range(K)])
+    if not np.all(np.isfinite(u_kn)):
+        raise ValueError("umbrella reduced bias energies must be finite")
+    return z_n, u_kn, N_k, forces, kT, series_diag
+
+
+def _mbar_diagnostics(mbar, n_windows):
+    """Keep sampled-window diagnostics identical with or without an unsampled target."""
+    overlap = mbar.compute_overlap()
+    matrix = np.asarray(overlap["matrix"], float)[:n_windows, :n_windows]
+    neff = np.asarray(mbar.compute_effective_sample_number(), float)
+    out = {
+        "overlap_matrix": matrix,
+        "adjacent_overlap": np.minimum(np.diag(matrix, 1), np.diag(matrix, -1)),
+        "overlap_scalar": float(overlap["scalar"]),
+        "mbar_effective_samples": neff[:n_windows],
+    }
+    if len(neff) > n_windows:
+        out["target_effective_samples"] = float(neff[n_windows])
+    return out
+
+
 def _decorrelate_umbrella_samples(samples, centers, forces, cvset, cfg, timeseries):
-    """Discard transient/correlated samples using each window's restraint-energy time series."""
+    """Discard transient/correlated samples and retain exact original per-window row indices."""
     clean, t0s, gs, neffs, n_raw, n_kept = [], [], [], [], [], []
+    sample_indices, sample_windows = [], []
     for i, raw in enumerate(samples):
         z = np.asarray(raw, float)
         if z.ndim != 2 or z.shape[1] != len(cvset) or len(z) == 0:
@@ -385,7 +455,8 @@ def _decorrelate_umbrella_samples(samples, centers, forces, cvset, cfg, timeseri
                 t0, g = int(t0), float(g)
                 indices = np.asarray(timeseries.subsample_correlated_data(
                     observable[t0:], g=g, fast=True), dtype=int)
-        kept = z[t0:][indices]
+        original_indices = t0 + indices
+        kept = z[original_indices]
         if len(kept) == 0:
             raise RuntimeError(
                 f"umbrella window {i} has no samples after equilibration/correlation analysis")
@@ -394,7 +465,11 @@ def _decorrelate_umbrella_samples(samples, centers, forces, cvset, cfg, timeseri
         gs.append(g)
         neffs.append(float((len(z) - t0) / max(g, 1.0)))
         n_kept.append(len(kept))
+        sample_indices.append(original_indices)
+        sample_windows.append(np.full(len(kept), i, int))
     return clean, {
+        "sample_indices": np.concatenate(sample_indices),
+        "sample_windows": np.concatenate(sample_windows),
         "timeseries_t0": np.asarray(t0s, int),
         "timeseries_g": np.asarray(gs, float),
         "timeseries_neff": np.asarray(neffs, float),
