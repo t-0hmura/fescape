@@ -338,6 +338,112 @@ def fes_mbar(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
     return out
 
 
+def analyze_fes_blocks(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
+                       fes_kw: dict | None = None, lam: float | None = None,
+                       segment_bounds: Optional[List[int]] = None) -> dict:
+    """Diagnose PMF drift using equal chronological portions of each stationary window.
+
+    ``convergence_blocks`` is 0 (disabled) or at least 2. Every block uses the existing MBAR estimator,
+    identical path projection/bin grid and physical sampling parameters. A block is marked valid only
+    if it passes the same sample-count, overlap, coverage and barrier-location checks as production,
+    including each declared reaction segment when ``segment_bounds`` is supplied. Thresholds are not
+    reduced for the shorter blocks. ``block_raw_barriers`` retains finite estimates
+    for diagnosis, but ``block_barriers`` is NaN for unsupported blocks. Both use forward_barrier along
+    the configured increasing-s direction, not the total PMF range.
+
+    ``block_F_s`` is aligned at the first bin populated in *every* requested block. If no such bin exists,
+    the estimator's individual offsets remain and ``block_reference_available`` is false. Source-row
+    start/stop indices are per window (stop exclusive); block fractions need not represent equal elapsed
+    time across windows of different lengths. Strings in ``block_failure_messages`` are NumPy Unicode
+    arrays, so all diagnostics can be saved in an npz without pickle.
+
+    These chronological blocks diagnose drift and loss of support. They neither establish statistical
+    independence nor certify convergence, and no confidence interval is inferred from a few blocks.
+    """
+    cfg = merged(FES_KW, fes_kw)
+    n_blocks = cfg.get("convergence_blocks", 0)
+    if isinstance(n_blocks, (bool, np.bool_)) or not isinstance(n_blocks, (int, np.integer)):
+        raise ValueError("fes.convergence_blocks must be 0 or an integer >= 2")
+    if n_blocks == 0:
+        return {}
+    if n_blocks < 2:
+        raise ValueError("fes.convergence_blocks must be 0 or an integer >= 2")
+    from .analysis import forward_barrier
+    from .fe_core import _validate_fes_acceptance
+
+    K, n_bins = len(samples), int(cfg["n_bins_s"])
+    centers = np.asarray(centers, float)
+    if K == 0 or centers.shape != (K, len(cvset)) or not np.all(np.isfinite(centers)):
+        raise ValueError("block analysis needs finite centers for every sampled window and CV")
+    raw_samples = [np.asarray(raw, float) for raw in samples]
+    for i, raw in enumerate(raw_samples):
+        if raw.ndim != 2 or raw.shape[1] != len(cvset):
+            raise ValueError(f"umbrella window {i} samples must have shape (n,{len(cvset)})")
+    string = String(centers, cvset.periods)
+    lam = float(lam if lam is not None else (cfg.get("pcv_lambda") or auto_lambda(string)))
+    if not np.isfinite(lam) or lam <= 0 or n_bins < 1:
+        raise ValueError("block analysis needs a positive path-CV lambda and number of bins")
+    # Pin all estimator calls to one grid and projection; each block's original chronological rows
+    # still go through the same production decorrelation/equilibration analysis inside fes_mbar.
+    block_cfg = {**cfg, "convergence_blocks": 0}
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    s_grid = 0.5 * (edges[:-1] + edges[1:])
+    counts = np.asarray([[len(part) for part in np.array_split(raw, n_blocks)]
+                         for raw in raw_samples], int).T
+    stops = np.cumsum(counts, axis=0)
+    starts = stops - counts
+    curves = np.full((n_blocks, n_bins), np.nan)
+    raw_barriers = np.full(n_blocks, np.nan)
+    barriers = np.full(n_blocks, np.nan)
+    retained = np.full((n_blocks, K), -1, int)
+    overlaps = np.full((n_blocks, max(K - 1, 0)), np.nan)
+    valid = np.zeros(n_blocks, bool)
+    failures = []
+    for b in range(n_blocks):
+        block = [raw[starts[b, i]:stops[b, i]] for i, raw in enumerate(raw_samples)]
+        try:
+            estimate = fes_mbar(block, centers, k, cvset, fes_kw=block_cfg, lam=lam)
+            F, s = np.asarray(estimate["F_s"], float), np.asarray(estimate["s"], float)
+            if (F.shape != (n_bins,) or s.shape != s_grid.shape
+                    or not np.allclose(s, s_grid, rtol=0, atol=1e-12)):
+                raise ValueError("block estimator did not return the common PMF bin grid")
+            curves[b] = F
+            n_eff = np.asarray(estimate.get("n_samples_uncorrelated", []), int)
+            adjacent = np.asarray(estimate.get("adjacent_overlap", []), float)
+            if n_eff.shape == (K,):
+                retained[b] = n_eff
+            if adjacent.shape == (max(K - 1, 0),):
+                overlaps[b] = adjacent
+            if np.any(np.isinf(F)) or not np.any(np.isfinite(F)):
+                raise ValueError("block PMF contains infinite values or has no finite bins")
+            raw_barriers[b] = forward_barrier(F)
+            _validate_fes_acceptance(estimate, string, cvset, cfg,
+                                     segment_bounds=segment_bounds, label=f"block {b + 1}")
+            valid[b] = True
+            barriers[b] = raw_barriers[b]
+            failures.append("")
+        except Exception as exc:
+            failures.append(f"{type(exc).__name__}: {exc}")
+
+    common = np.flatnonzero(np.all(np.isfinite(curves), axis=0))
+    reference = int(common[0]) if len(common) else -1
+    offsets = np.full(n_blocks, np.nan)
+    if reference >= 0:
+        offsets = curves[:, reference].copy()
+        curves -= offsets[:, None]
+    return {
+        "block_s": s_grid, "block_F_s": curves,
+        "block_barriers": barriers, "block_raw_barriers": raw_barriers,
+        "block_n_samples": counts, "block_n_samples_uncorrelated": retained,
+        "block_start_indices": starts, "block_stop_indices": stops,
+        "block_adjacent_overlap": overlaps, "block_valid": valid,
+        "block_failure_messages": np.asarray(failures, dtype=str),
+        "block_reference_available": reference >= 0, "block_reference_index": reference,
+        "block_reference_s": float(s_grid[reference]) if reference >= 0 else float("nan"),
+        "block_reference_offsets": offsets,
+    }
+
+
 def reweight_umbrella_samples(samples: List[np.ndarray], centers: np.ndarray, k, cvset: CVSet,
                               fes_kw: dict | None = None) -> dict:
     """Unbiased configurational weights for stationary umbrella recordings, via PyMBAR.
