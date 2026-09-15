@@ -1,9 +1,10 @@
-"""Extract the transition-state structure(s) from a recorded production run at the PMF barrier(s).
+"""Extract transition-state candidates from a recorded production run at projected PMF maxima.
 
 Given the recorded trajectory (energy/CV in the .npz, coordinates in the .nc) and the MBAR PMF, project
 every recorded frame onto the path coordinate s, find the PMF barrier(s), and write the recorded frame
 closest to each barrier as an MD-ready ``ts.rst7`` (or ``ts_1.rst7``, ``ts_2.rst7`` … for a multi-step
-reaction). These structures seed the committor analysis.
+reaction). These structures seed committor analysis. A projected PMF maximum, or alignment of a path
+with a free-energy gradient, does not establish a multidimensional saddle or a dynamical TSE.
 
 Two ways to split a multi-step PMF into per-step barriers:
   * ``umbrella`` supplies ``segment_bounds`` (the explicit CV-space segments the user defined) — each
@@ -74,7 +75,10 @@ def _segment_barriers(F: np.ndarray, s_grid: np.ndarray, s_labels: np.ndarray,
         s_peak = float(s_grid[np.nanargmax(Fseg)])
         f_peak = float(np.nanmax(Fseg))
         f_basin = _reactant_side_basin(F, s_grid, in_seg, s_peak)
-        barriers.append({"s_peak": s_peak, "barrier_kcal": f_peak - f_basin})
+        region = np.flatnonzero(in_seg & np.isfinite(F))
+        location = "boundary" if s_peak in (s_grid[region[0]], s_grid[region[-1]]) else "interior"
+        barriers.append({"s_peak": s_peak, "barrier_kcal": f_peak - f_basin,
+                         "pmf_maximum_location": location})
     return barriers
 
 
@@ -104,7 +108,8 @@ def _peak_barriers(F: np.ndarray, s_grid: np.ndarray, prominence: Optional[float
     prev = 0
     for p in peaks:
         basin = float(np.min(Ff[prev:p + 1]))
-        out.append({"s_peak": float(sf[p]), "barrier_kcal": float(Ff[p]) - basin})
+        out.append({"s_peak": float(sf[p]), "barrier_kcal": float(Ff[p]) - basin,
+                    "pmf_maximum_location": "boundary" if p in (0, len(Ff) - 1) else "interior"})
         prev = int(p)
     return out
 
@@ -144,13 +149,16 @@ def _clear_old_ts(out: Path) -> None:
 
 
 def select_shooting_points(method_dir, prefix: str, cvset, n_points: int,
-                           barrier_s: Optional[float] = None, tol: float = 0.05) -> List[np.ndarray]:
-    """Recorded frames near a barrier, as committor shooting points (coords (n_atoms,3), Angstrom).
+                           barrier_s: Optional[float] = None, tol: float = 0.05) -> List[dict]:
+    """Recorded frames near a barrier, with coordinates AND each frame's periodic cell in Angstrom.
 
     ``barrier_s`` picks WHICH barrier to shoot (a multi-step run has several); when None it falls back to
     the global PMF maximum. Reads the method's recording (``<prefix>.nc`` + ``.npz``), projects every
     recorded frame onto s, and returns up to ``n_points`` frames within ``tol`` of ``barrier_s`` (falling
-    back to the closest frames if none are within tol)."""
+    back to the closest frames if none are within tol). Returns dictionaries with ``positions_ang``,
+    ``box_ang`` (3x3 row vectors, or None for a nonperiodic recording), and selection provenance.
+    The selected configurations are not assumed statistically independent.
+    """
     from fescout.fes import path_cv, auto_lambda
     from fescout.string import String
 
@@ -171,13 +179,32 @@ def select_shooting_points(method_dir, prefix: str, cvset, n_points: int,
     if near.size == 0:
         near = np.argsort(dist)[:n_points]
     pick = [int(i) for i in near[np.linspace(0, near.size - 1, min(n_points, near.size)).astype(int)]]
-    frames, _ = _read_frames(nc, pick)                         # read only the selected frames
-    return [frames[i] for i in range(len(pick))]
+    frames, boxes = _read_frames(nc, pick)                    # read only the selected frames
+    return [{"positions_ang": frames[i], "box_ang": _box_vectors(boxes[i]) if boxes is not None else None,
+             "frame": idx, "s_frame": float(s_frames[idx]), "barrier_s": float(barrier_s)}
+            for i, idx in enumerate(pick)]
+
+
+def _box_vectors(box6: np.ndarray) -> np.ndarray:
+    """AMBER cell lengths/angles (Angstrom/degrees) to canonical triclinic row vectors."""
+    from parmed.geometry import box_lengths_and_angles_to_vectors
+
+    cell = np.asarray(box6, float)
+    if cell.shape != (6,) or not np.all(np.isfinite(cell)) or np.any(cell[:3] <= 0):
+        raise ValueError("recorded shooting frame has invalid periodic cell lengths/angles")
+    if np.any(cell[3:] <= 0) or np.any(cell[3:] >= 180):
+        raise ValueError("recorded shooting frame has invalid periodic cell angles")
+    from parmed import unit
+    vectors = box_lengths_and_angles_to_vectors(*cell)
+    box = np.asarray(vectors.value_in_unit(unit.angstrom), float)
+    if not np.all(np.isfinite(box)) or np.linalg.det(box) <= 0:
+        raise ValueError("recorded shooting frame has a degenerate periodic cell")
+    return box
 
 
 def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str, outdir,
                segment_bounds: Optional[List[int]] = None, logger=print) -> List[dict]:
-    """Write the TS structure(s) at the PMF barrier(s). Returns one dict per TS.
+    """Write candidate structures at projected PMF maxima. Returns one dict per candidate.
 
     ``segment_bounds`` (umbrella) splits the PMF by the user's CV-segments; without it (string) the
     barriers are the PMF's prominence-filtered local maxima. Each TS records its own ``barrier_s``."""
@@ -189,7 +216,7 @@ def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str
     _clear_old_ts(out)
 
     if not rec_summary or not rec_summary.get("nc"):
-        logger("[ts] no recorded trajectory (record_stride=0?); cannot extract a TS structure")
+        logger("[ts] no recorded trajectory (record_stride=0?); cannot extract a TS candidate")
         return []
 
     s_frames = frame_s(rec_summary, fes_result, string, cvset)
@@ -205,7 +232,7 @@ def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str
     else:
         barriers = _peak_barriers(F, s_grid)
     if not barriers:
-        logger("[ts] no PMF barrier found; no TS structure extracted")
+        logger("[ts] no PMF barrier found; no TS candidate extracted")
         return []
 
     # frame index nearest each barrier's s, then read ONLY those frames from disk (not the whole traj)
@@ -222,16 +249,24 @@ def extract_ts(rec_summary: dict, fes_result: dict, string, cvset, topology: str
         st.coordinates = coords[si]
         if boxes is not None:
             st.box = boxes[si]
+        elif st.box is not None:
+            raise ValueError("periodic TS candidate frame has no recorded box; refusing to substitute "
+                             "the topology's cell for the sampled cell")
         name = f"ts_{si + 1}.rst7" if multi else "ts.rst7"
         path = out / name
         tmp = str(path) + ".tmp"
         st.save(tmp, format="rst7", overwrite=True)            # atomic write
         os.replace(tmp, path)
-        rec = {"ts": str(path), "frame": idx, "s_frame": float(s_frames[idx]),
-               "barrier_s": star, "barrier_kcal": float(bar["barrier_kcal"]), "segment": si + 1}
+        candidate = {"frame": idx, "s_frame": float(s_frames[idx]),
+                     "barrier_s": star, "barrier_kcal": float(bar["barrier_kcal"]), "segment": si + 1,
+                     "candidate_kind": "projected_pmf_maximum", "scientific_status": "candidate",
+                     "pmf_maximum_location": bar["pmf_maximum_location"],
+                     "multidimensional_saddle_validated": False, "dynamical_tse_validated": False,
+                     "box_source": "recorded_frame" if boxes is not None else "nonperiodic"}
+        rec = {"ts": str(path), **candidate}
         results.append(rec)
-        meta[name] = {"barrier_s": star, "barrier_kcal": float(bar["barrier_kcal"]), "segment": si + 1}
-        logger(f"[ts] barrier {si + 1}: s={star:.3f} ({bar['barrier_kcal']:.2f} kcal/mol) -> "
+        meta[name] = candidate
+        logger(f"[ts] projected PMF candidate {si + 1}: s={star:.3f} ({bar['barrier_kcal']:.2f} kcal/mol) -> "
                f"frame {idx} (s={s_frames[idx]:.3f}) -> {path}")
     atomic_write_text(out / TS_META, json.dumps(meta, indent=2))
     return results

@@ -94,3 +94,120 @@ def test_committor_distribution_spans_basins():
     assert res["pB_distribution"][0] < 0.3                    # deep R -> pB ~ 0
     assert res["pB_distribution"][2] > 0.7                    # deep P -> pB ~ 1
     assert np.isfinite(res["pB_mean"])
+
+
+class _ScriptedEngine:
+    """A cell-changing engine with known first-hitting outcomes and observable shooting starts."""
+
+    def __init__(self, outcomes, box=None):
+        self.outcomes = outcomes
+        self.box = None if box is None else np.array(box, float)
+        self.shot = -1
+        self.starts = []
+        self.chunks = []
+        self.biased = True
+
+    def get_box(self):
+        return self.box
+
+    def set_box(self, box):
+        self.box = np.array(box, float)
+
+    def set_positions(self, positions):
+        self.positions = np.array(positions, float)
+        self.z = 0.0
+
+    def clear_restraints(self):
+        self.biased = False
+
+    def thermalize(self, seed):
+        assert not self.biased
+        self.shot += 1
+        self.starts.append((self.positions.copy(), None if self.box is None else self.box.copy()))
+
+    def cv(self):
+        return np.array([self.z])
+
+    def run(self, steps):
+        assert not self.biased
+        self.chunks.append(steps)
+        self.z = {"R": -1.0, "P": 1.0, "U": 0.0}[self.outcomes[self.shot]]
+        if self.box is not None:
+            self.box *= 1.1  # a later shot must not inherit the last shot's evolved box
+
+
+def _scripted_distribution(engine, points, n_shots):
+    from types import SimpleNamespace
+    from fescout.committor import committor_distribution
+
+    return committor_distribution(
+        engine, SimpleNamespace(names=["x"]), points,
+        {"cv": "x", "op": "<", "val": -0.8}, {"cv": "x", "op": ">", "val": 0.8},
+        n_shots=n_shots, max_steps=7, check_every=4, logger=lambda *_: None)
+
+
+def test_each_shot_restores_its_own_coordinates_and_cell():
+    boxes = [np.diag([10.0, 11.0, 12.0]), np.array([[20., 0, 0], [2., 21., 0], [1., 3., 22.]])]
+    points = [{"positions_ang": np.full((2, 3), i), "box_ang": boxes[i], "frame": 3 + i}
+              for i in range(2)]
+    eng = _ScriptedEngine(["R", "P", "R", "P"], box=np.eye(3) * 99.)
+    result = _scripted_distribution(eng, points, 2)
+    for shot, (pos, box) in enumerate(eng.starts):
+        assert np.array_equal(pos, points[shot // 2]["positions_ang"])
+        assert np.array_equal(box, boxes[shot // 2])
+    assert [p["frame"] for p in result["per_point"]] == [3, 4]
+    assert np.array_equal(result["per_point"][1]["box_ang"], boxes[1])
+    assert result["per_point"][1]["outcomes"] == ["R", "P"]
+
+
+def test_legacy_coordinate_points_share_original_cell_across_all_shots():
+    initial = np.eye(3) * 10.
+    eng = _ScriptedEngine(["P"] * 4, box=initial)
+    _scripted_distribution(eng, [np.zeros((1, 3)), np.ones((1, 3))], 2)
+    assert all(np.array_equal(box, initial) for _, box in eng.starts)
+
+
+def test_periodic_recorded_point_requires_its_box():
+    eng = _ScriptedEngine(["P"], box=np.eye(3) * 10.)
+    with pytest.raises(ValueError, match="no recorded box"):
+        _scripted_distribution(eng, [{"positions_ang": np.zeros((1, 3)), "box_ang": None}], 1)
+
+
+def test_pooled_half_from_zero_and_one_points_is_not_ts_validation():
+    eng = _ScriptedEngine(["R"] * 20 + ["P"] * 20)
+    result = _scripted_distribution(eng, [np.zeros(1), np.ones(1)], 20)
+    assert result["pB_mean"] == 0.5
+    assert result["pB_distribution"] == [0.0, 1.0]
+    assert result["pB_std"] == 0.5
+    assert result["assessment"]["status"] == "heterogeneous_committors"
+    assert result["assessment"]["n_points_ci95_below_half"] == 1
+    assert result["assessment"]["n_points_ci95_above_half"] == 1
+    assert result["assessment"]["dynamical_tse_validated"] is False
+
+
+def test_censoring_does_not_make_conditional_half_a_validated_committor():
+    eng = _ScriptedEngine(["P", "R"] + ["U"] * 18)
+    result = _scripted_distribution(eng, [np.zeros(1)], 20)
+    point = result["per_point"][0]
+    assert point["pB"] == 0.5
+    assert point["committed_fraction"] == 0.1
+    assert point["censored_fraction"] == 0.9
+    assert point["pB_censoring_bounds"] == [0.05, 0.95]
+    assert point["outcome_steps"] == [4, 4] + [7] * 18
+    assert result["assessment"]["status"] == "censored_inconclusive"
+    assert result["assessment"]["dynamical_tse_validated"] is False
+
+
+def test_half_with_wide_wilson_interval_is_only_compatible():
+    result = _scripted_distribution(_ScriptedEngine(["P", "R"]), [np.zeros(1)], 2)
+    assert result["assessment"]["status"] == "compatible_but_unvalidated"
+    assert result["assessment"]["max_pointwise_ci95_width"] > 0.8
+    assert result["assessment"]["dynamical_tse_validated"] is False
+
+
+def test_all_censored_points_preserve_missing_committor_estimate():
+    result = _scripted_distribution(_ScriptedEngine(["U"] * 3), [np.zeros(1)], 3)
+    assert np.isnan(result["pB_mean"])
+    assert result["per_point"][0]["pB_censoring_bounds"] == [0.0, 1.0]
+    assert result["assessment"]["status"] == "insufficient_data"
+    assert result["assessment"]["n_points_without_committed_shots"] == 1
