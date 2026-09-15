@@ -66,13 +66,14 @@ def inputs(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('mode,method,charge', [('mm','oniom',0), ('ml','oniom',0), ('mlmm','oniom',1), ('mlmm','qmmm',1)])
-def test_modes_pbc_and_short_dynamics(inputs, mode, method, charge):
-    if mode=='ml' or method=='qmmm':
+@pytest.mark.parametrize('link_mode', ['fixed', 'scaled'])
+def test_modes_pbc_and_short_dynamics(inputs, mode, method, charge, link_mode):
+    if mode!='mm':
         pytest.importorskip('openmmml')
     pdb, prm = inputs
     cvs = CVSet([CollectiveVariable('distance', [(0,1)], name='d')])
     engine = OpenMMEngine(cvs, pdb if mode=='ml' else prm, [0], coords=pdb,
-        engine_kw=dict(mode=mode, method=method, mlip='uma', charge=charge,
+        engine_kw=dict(mode=mode, method=method, link_mode=link_mode, mlip='uma', charge=charge,
                        platform='Reference', device='auto', timestep_fs=.1))
     engine.set_integrator_seed(31)
     try:
@@ -83,9 +84,11 @@ def test_modes_pbc_and_short_dynamics(inputs, mode, method, charge):
         if mode=='ml':
             assert not any(isinstance(f, mm.NonbondedForce) for f in engine.system.getForces())
             assert engine.system.getNumConstraints()==0
-        if mode=='mlmm' and method=='qmmm':
+        if mode=='mlmm':
             assert engine.system.getNumParticles()==3
-            assert engine.system.isVirtualSite(2)
+            site_class = mm.LocalCoordinatesSite if link_mode=='fixed' else mm.TwoParticleAverageSite
+            assert isinstance(engine.system.getVirtualSite(2), site_class)
+            assert engine.provenance()['adapter']['link_mode'] == link_mode
         assert engine.get_positions().shape==(2,3)
         engine.clear_restraints()
         engine.thermalize(32)
@@ -125,12 +128,13 @@ def test_pure_ml_requires_total_charge(tmp_path):
         load_config(str(p), require_product=False)
 
 
-@pytest.mark.parametrize('mode,method,charge', [('ml','oniom',0), ('mlmm','qmmm',1)])
-def test_npt_uses_live_cell_and_restores_original_particle_state(inputs, mode, method, charge):
+@pytest.mark.parametrize('mode,method,charge', [('ml','oniom',0), ('mlmm','qmmm',1), ('mlmm','oniom',1)])
+@pytest.mark.parametrize('link_mode', ['fixed', 'scaled'])
+def test_npt_uses_live_cell_and_restores_original_particle_state(inputs, mode, method, charge, link_mode):
     pytest.importorskip('openmmml')
     pdb, prm = inputs
     cv = CVSet([CollectiveVariable('distance', [(0,1)])])
-    kw = dict(mode=mode, method=method, mlip='uma', charge=charge, platform='Reference',
+    kw = dict(mode=mode, method=method, link_mode=link_mode, mlip='uma', charge=charge, platform='Reference',
               timestep_fs=.1, ensemble='npt', barostat_interval=1)
     engine = OpenMMEngine(cv, pdb if mode=='ml' else prm, [0], coords=pdb, engine_kw=kw)
     try:
@@ -165,6 +169,29 @@ def test_prepared_input_copies_no_mm_system(inputs, tmp_path, monkeypatch):
     xyz, box = read_state_ang(str(tmp_path/'run/c_release/R/rel.rst7'), pdb)
     assert xyz.shape==(2,3)
     np.testing.assert_allclose(box,np.diag([30.,30.,30.]),atol=1e-6)
+
+
+@pytest.mark.parametrize('link_mode', ['fixed', 'scaled'])
+def test_oniom_force_diagnostics_keep_real_atoms_and_raw_cap(inputs, tmp_path, link_mode):
+    pytest.importorskip('openmmml')
+    pdb, prm = inputs
+    engine = OpenMMEngine(CVSet([], allow_empty=True), prm, [0], coords=pdb,
+        engine_kw=dict(method='oniom', link_mode=link_mode, charge=1,
+                       platform='Reference', timestep_fs=.1))
+    engine.enable_force_debug(tmp_path/'debug')
+    try:
+        engine.build()
+        summary = engine._capture_force_diagnostics('test')
+        assert summary['oniom']['mode'] == 'symbolic'
+        assert engine._last_force_snapshot['force_total_kjmol_nm'].shape == (2, 3)
+        assert engine._last_force_snapshot['oniom_model_positions_ang'].shape == (2, 3)
+        assert engine._oniom_diagnostics['link_mm_indices'].tolist() == [1]
+        assert all(row['particle'] < 2 for row in summary['components']['total']['top_forces'])
+        engine.thermalize(19)
+        engine.run(2)
+        assert np.isfinite(engine.potential_energy())
+    finally:
+        engine.close()
 
 
 def test_qmmm_defers_internal_constraints_to_upstream_but_rejects_boundary():

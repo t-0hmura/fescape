@@ -1,9 +1,8 @@
-"""Isolated scaled-link ONIOM model and carved MM residual.
+"""ONIOM MM carving and independent scaled-link diagnostic oracles.
 
-Production removes ML-internal MM terms before evaluation, adds the isolated
-capped ML energy, and propagates scaled-link forces analytically. The explicit
-Reference-only subtraction helper supports bounded numerical comparisons.
-OpenMM-ML fixed-distance mechanical embedding lives in openmmml_adapter.py.
+Production removes ML-internal MM terms here and uses openmmml_adapter.py for
+the capped ML energy and OpenMM fixed/scaled link sites. The manual scaled-force
+and Reference-only subtraction helpers support bounded numerical comparisons.
 """
 from __future__ import annotations
 
@@ -119,7 +118,11 @@ def carve_mm_system(system, ml_atoms, remove_constraints: bool = True):
 
 
 def build_ml_force(topology, ml_atoms, calc, charge: int = 0, spin: int = 1, diagnostics=None):
-    """An ``openmm.PythonForce`` that computes E_ML on the ML region (+ link-H) with the backend ASE ``calc``.
+    """Scaled-link reference force for comparison with the upstream-site MD path.
+
+    Production dynamics uses ``openmmml_adapter.create_mixed_system`` so OpenMM
+    constructs link coordinates and redistributes forces for both link modes.
+    This independent coordinate/Jacobian implementation is a diagnostic oracle.
 
     Mechanical embedding: the ML calc sees only the ML atoms + link-H (no external MM point charges). Units
     mirror openmm-ml's ASE path (eV -> kJ/mol, eV/A -> kJ/mol/nm). For every covalent bond crossing the
@@ -267,7 +270,7 @@ def build_oniom_force(topology, ml_atoms, calc, prmtop_path, charge: int = 0, sp
 
     This deliberately materializes the two cancelling MM terms and is therefore an oracle, not the production
     GPU path: a singular full/model MM component can overflow OpenMM's fixed-point force buffer before the
-    sum is formed. Production ``method: oniom`` uses ``carve_mm_system`` plus ``build_ml_force`` to cancel
+    sum is formed. Production ``method: oniom`` uses ``carve_mm_system`` plus the shared upstream-site adapter to cancel
     the identical model-internal MM terms while constructing the System. ``E_MM^model`` contains the real ML
     atoms only (same Amber parameters, no link-H); link-H belongs only to the capped high-level model."""
     import warnings

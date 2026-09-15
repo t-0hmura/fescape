@@ -49,10 +49,10 @@ ENGINE_KW: Dict[str, Any] = {
     "pressure_bar": 1.0,
     "barostat_interval": 25,
     "ml_long_range": False, # qmmm: whether the ML model itself includes Ewald/PME electrostatics
-    "link_mode": "fixed",   # qmmm: fixed ML-H length | scaled ML-MM displacement
+    "link_mode": "fixed",   # oniom/qmmm: fixed ML-H length | scaled ML-MM displacement
     "mlip": "uma",          # "mace" | "uma" | "orb" | "mm" (pure MM, no ML potential); ML backends
                             # run through fescout's per-step PythonForce — see fescout.mlmm.
-    "method": "oniom",     # qmmm: upstream fixed-distance link H; oniom: scaled-link isolated model
+    "method": "oniom",     # oniom: retain all boundary MM terms; qmmm: upstream cap-based removal
     "embedding": "mechanical",  # only supported embedding; retained as an explicit compatibility setting
     "ml_model": None,        # backend model name; None => backend default (MACE-OMOL-0 / uma-s-1p2 /
                              # orb_v3_conservative_omol). See fescout.backends.DEFAULT_MODEL.

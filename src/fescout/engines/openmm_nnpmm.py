@@ -355,23 +355,13 @@ class OpenMMEngine(MDEngine):
             from ..openmmml_adapter import create_ml_system
             self._system_info = create_ml_system(topology, calc, charge, spin, force_group=31)
             return self._system_info["system"]
-        if method == "qmmm":
-            from ..openmmml_adapter import create_mixed_system
-            self._system_info = create_mixed_system(
-                topology, mm_system, self.ml_atoms, calc, charge, spin,
-                ml_long_range=self.cfg["ml_long_range"], force_group=31,
-                link_mode=self.cfg["link_mode"])
-            return self._system_info["system"]
-        # Isolated scaled-link ML model plus the carved periodic MM residual.
-        from ..mlmm import build_ml_force, carve_mm_system
-        system = carve_mm_system(mm_system, self.ml_atoms)
-        ml_force = build_ml_force(
-            topology, self.ml_atoms, calc, charge, spin,
+        from ..openmmml_adapter import create_mixed_system
+        self._system_info = create_mixed_system(
+            topology, mm_system, self.ml_atoms, calc, charge, spin,
+            ml_long_range=self.cfg["ml_long_range"], force_group=31,
+            link_mode=self.cfg["link_mode"], method=method,
             diagnostics=self._oniom_diagnostics if self._force_debug is not None else None)
-        if method == "oniom":
-            ml_force.setName("FEScout symbolic ONIOM high-level term")
-        system.addForce(ml_force)
-        return system
+        return self._system_info["system"]
 
     # --- CV restraint forces ---------------------------------------------------------------------
     def _add_cv_restraints(self, system) -> None:
@@ -494,11 +484,11 @@ class OpenMMEngine(MDEngine):
                 "energy_kjmol": float(state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)),
                 "forces": np.asarray(
                     state.getForces(asNumpy=True).value_in_unit(
-                        unit.kilojoule_per_mole / unit.nanometer), float),
+                        unit.kilojoule_per_mole / unit.nanometer), float)[self._old_to_new],
             }
             if group == 0:
                 positions = np.asarray(
-                    state.getPositions(asNumpy=True).value_in_unit(unit.angstrom), float)
+                    state.getPositions(asNumpy=True).value_in_unit(unit.angstrom), float)[self._old_to_new]
                 box = np.asarray(
                     state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(unit.angstrom), float)
         total_force = sum(c["forces"] for c in components.values())

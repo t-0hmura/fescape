@@ -88,7 +88,7 @@ def evaluate(system, positions):
     return result
 
 
-def cap_oracle(positions, links, distance, link_mode="fixed"):
+def cap_oracle(positions, links, distance, link_mode="fixed", scale=107/150):
     model_positions = list(positions[:2])
     projections = []
     for a, b in links:
@@ -97,7 +97,6 @@ def cap_oracle(positions, links, distance, link_mode="fixed"):
         direction = delta/length
         if link_mode == "scaled":
             # Independent transcription of upstream's C=75 pm, H=32 pm table.
-            scale = 107/150
             model_positions.append(positions[a]+scale*delta)
             projections.append(scale*np.eye(3))
         else:
@@ -161,15 +160,18 @@ def test_backport_matches_independent_pme_and_cap_oracle(num_links, ml_long_rang
 
 
 @pytest.mark.parametrize("link_mode", ["fixed", "scaled"])
-def test_cap_force_matches_finite_difference(link_mode):
+@pytest.mark.parametrize("method", ["oniom", "qmmm"])
+def test_cap_force_matches_finite_difference(link_mode, method):
     topology, system, positions, links, _ = fixture_system(1, periodic=False)
     result = create_mixed_system(topology, system, [0, 1], QuadraticCalculator(),
-                                 spin=2, implementation="backport", force_group=3, link_mode=link_mode)
+                                 spin=2, implementation="backport", force_group=3, link_mode=link_mode,
+                                 method=method)
     mixed = result["system"]
     padded = np.vstack([positions, np.zeros((1, 3))])
     _, forces, final = evaluate(mixed, padded)
     # Upstream covalent radii give C=75 pm, H=32 pm.
-    expected = 0.107 if link_mode == "fixed" else (107/150)*np.linalg.norm(final[2]-final[0])
+    scale = 1.07/1.52 if method == "oniom" else 107/150
+    expected = 0.107 if link_mode == "fixed" else scale*np.linalg.norm(final[2]-final[0])
     assert np.linalg.norm(final[4]-final[0]) == pytest.approx(expected, abs=1e-12)
     step = 1e-5
     for particle, axis in ((0, 0), (0, 1), (2, 1), (2, 2)):
@@ -240,7 +242,8 @@ def test_scaled_links_require_mm_parent_element():
                             link_mode="scaled", implementation="backport")
 
 
-def test_backport_keeps_boundary_bond_and_removes_upstream_capped_angles():
+@pytest.mark.parametrize("method", ["oniom", "qmmm"])
+def test_backport_keeps_boundary_bond_and_removes_upstream_capped_angles(method):
     topology = app.Topology()
     residue = topology.addResidue("CHAIN", topology.addChain())
     atoms = [topology.addAtom("C", app.element.carbon, residue) for _ in range(4)]
@@ -256,12 +259,13 @@ def test_backport_keeps_boundary_bond_and_removes_upstream_capped_angles():
     angles.addAngle(1, 2, 3, 2, 100)
     system.addForce(angles)
     result = create_mixed_system(topology, system, iter([0, 1]), QuadraticCalculator(),
-                                 spin=2, implementation="backport")
+                                 spin=2, implementation="backport", method=method)
     mixed = result["system"]
     hb = next(f for f in mixed.getForces() if isinstance(f, mm.HarmonicBondForce))
     ha = next(f for f in mixed.getForces() if isinstance(f, mm.HarmonicAngleForce))
     assert [tuple(hb.getBondParameters(i)[:2]) for i in range(hb.getNumBonds())] == [(1, 2), (2, 3)]
-    assert [tuple(ha.getAngleParameters(i)[:3]) for i in range(ha.getNumAngles())] == [(1, 2, 3)]
+    expected_angles = [(0, 1, 2), (1, 2, 3)] if method == "oniom" else [(1, 2, 3)]
+    assert [tuple(ha.getAngleParameters(i)[:3]) for i in range(ha.getNumAngles())] == expected_angles
     assert [tuple(mixed.getConstraintParameters(i)[:2]) for i in range(mixed.getNumConstraints())] == [(1, 2), (2, 3)]
     assert system.getNumConstraints() == 3
 
@@ -292,13 +296,14 @@ def test_mm_virtual_site_is_retained_but_not_sent_to_ase():
 
 @pytest.mark.parametrize("periodic", [False, True])
 @pytest.mark.parametrize("link_mode", ["fixed", "scaled"])
-def test_native_and_backport_energy_force_and_mapping_parity(periodic, link_mode):
+@pytest.mark.parametrize("method", ["oniom", "qmmm"])
+def test_native_and_backport_energy_force_and_mapping_parity(periodic, link_mode, method):
     topology, system, positions, links, _ = fixture_system(2, periodic)
     reasons = _native_reasons(topology, system, links, False)
     if reasons:
         pytest.skip("Native OpenMM-ML unavailable: " + "; ".join(reasons))
     results = [create_mixed_system(topology, system, [0, 1], QuadraticCalculator(),
-                                  implementation=route, link_mode=link_mode)
+                                  implementation=route, link_mode=link_mode, method=method)
                for route in ("native", "backport")]
     evaluations = [evaluate(result["system"], np.vstack([positions, np.zeros((2, 3))])) for result in results]
     assert results[0]["implementation"] == "openmmml-native"

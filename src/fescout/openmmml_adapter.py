@@ -68,13 +68,14 @@ class _ASECallback:
     """Evaluate selected particles; OpenMM distributes virtual-site forces."""
 
     def __init__(self, atoms, selected, num_particles, subset_state, periodic,
-                 coordinate_transform):
+                 coordinate_transform, diagnostics=None):
         self.atoms = atoms
         self.selected = np.asarray(selected, dtype=int)
         self.num_particles = num_particles
         self.subset_state = subset_state
         self.periodic = periodic
         self.coordinate_transform = coordinate_transform
+        self.diagnostics = diagnostics
         self.evaluation = 0
 
     def __call__(self, state):
@@ -84,7 +85,7 @@ class _ASECallback:
 
         self.evaluation += 1
         positions = state.getPositions(asNumpy=True).value_in_unit(unit.angstrom)
-        if not self.subset_state:
+        if not self.subset_state and not getattr(self.coordinate_transform, "requires_full_state", False):
             positions = positions[self.selected]
         box = None
         if self.periodic:
@@ -96,10 +97,17 @@ class _ASECallback:
             positions = np.asarray(self.coordinate_transform(positions, box), dtype=float)
         if positions.shape != (len(self.selected), 3):
             raise ValueError("ML coordinate transform changed the selected atom shape")
+        if self.diagnostics is not None:
+            # Keep this evaluation's geometry even when the calculator fails.
+            self.diagnostics.pop("f_ml_kjmol_nm", None)
+            self.diagnostics.pop("e_ml_kjmol", None)
+            self.diagnostics.update(evaluation=self.evaluation, model_positions_ang=positions.copy())
         _require_finite_component("E_ML positions", positions, self.evaluation)
         self.atoms.set_positions(positions)
         energy = self.atoms.get_potential_energy(apply_constraint=False)/(ase.units.kJ/ase.units.mol)
         forces = np.asarray(self.atoms.get_forces(apply_constraint=False), dtype=float)*10/(ase.units.kJ/ase.units.mol)
+        if self.diagnostics is not None:
+            self.diagnostics.update(e_ml_kjmol=float(energy), f_ml_kjmol_nm=forces.copy())
         if forces.shape != (len(self.selected), 3):
             raise ValueError("ASE calculator returned forces with an incorrect atom shape")
         _require_finite_component("E_ML energy", energy, self.evaluation)
@@ -117,13 +125,14 @@ class _ASEPotential:
     """Per-instance MLPotentialImpl protocol; no factory registration needed."""
 
     def __init__(self, calculator, charge, spin, periodic, ml_pbc,
-                 coordinate_transform=None):
+                 coordinate_transform=None, diagnostics=None):
         self.calculator = calculator
         self.charge = charge
         self.spin = spin
         self.periodic = periodic
         self.ml_pbc = ml_pbc
         self.coordinate_transform = coordinate_transform
+        self.diagnostics = diagnostics
 
     def getSupportedEmbeddings(self):
         return []
@@ -145,9 +154,10 @@ class _ASEPotential:
         _validate_charge_spin(numbers, self.charge, self.spin)
         ase_atoms = ase.Atoms(numbers=numbers, pbc=self.ml_pbc, calculator=self.calculator)
         ase_atoms.info.update(charge=self.charge, spin=self.spin)
-        subset_state = atoms is not None and hasattr(openmm.PythonForce, "setParticles")
+        subset_state = (atoms is not None and hasattr(openmm.PythonForce, "setParticles")
+                        and not getattr(self.coordinate_transform, "requires_full_state", False))
         callback = _ASECallback(ase_atoms, selected, system.getNumParticles(), subset_state,
-                                self.periodic, self.coordinate_transform)
+                                self.periodic, self.coordinate_transform, self.diagnostics)
         force = openmm.PythonForce(callback)
         force.setForceGroup(forceGroup)
         force.setUsesPeriodicBoundaryConditions(self.periodic)
@@ -175,6 +185,33 @@ class _CoimageSelected:
         return coimage_selection(positions, self.selected, self.bonds, box, graph=self.graph)
 
 
+class _CoimageOniom:
+    """Preserve full-molecule ONIOM imaging, including paths through MM atoms."""
+
+    requires_full_state = True
+
+    def __init__(self, topology, selected, links):
+        from .geometry import MoleculeGraph
+
+        n = topology.getNumAtoms()
+        self.real = list(selected)
+        self.links = np.asarray(links, dtype=int).reshape(-1, 2)
+        self.selected = self.real + list(range(n, n+len(links)))
+        self.bonds = [(a.index, b.index) for a, b in topology.bonds()]
+        self.bonds.extend((ml, n+k) for k, (ml, _) in enumerate(links))
+        self.graph = MoleculeGraph(n+len(links), self.bonds)
+
+    def __call__(self, positions, box):
+        from .geometry import coimage_selection
+
+        if len(self.links):
+            a, b = self.links.T
+            if np.any(np.linalg.norm(positions[b]-positions[a], axis=1) < 1e-6):
+                raise ValueError("ONIOM boundary parents coincide; link-H direction is undefined")
+        return coimage_selection(positions, self.real, self.bonds, box,
+                                 graph=self.graph)[self.selected]
+
+
 def _potential(impl):
     from openmmml import MLPotential
 
@@ -185,7 +222,7 @@ def _potential(impl):
     return potential
 
 
-def _configure_link_mode(result, topology, links, link_mode):
+def _configure_link_mode(result, topology, links, link_mode, *, method="qmmm"):
     """Keep upstream mechanics; optionally replace only its appended cap sites."""
     import openmm
     from ._vendor.openmmml.utilities import COVALENT_RADII
@@ -212,9 +249,15 @@ def _configure_link_mode(result, topology, links, link_mode):
             r_ml = COVALENT_RADII[ml_element.atomic_number]
             r_mm = COVALENT_RADII[mm_element.atomic_number]
             scale = float((r_ml+COVALENT_RADII[1])/(r_ml+r_mm))
+            if method == "oniom":
+                # Preserve the existing ONIOM scaled Hamiltonian's ASE radii.
+                from .mlmm import _g_factor
+                scale = _g_factor(ml_element.atomic_number, mm_element.atomic_number)
             system.setVirtualSite(cap, openmm.TwoParticleAverageSite(
                 mapped_ml, mapped_mm, 1-scale, scale))
             record["scale"] = scale
+        else:
+            record["distance_ang"] = site.getLocalPosition().value_in_unit(openmm.unit.angstrom)[0]
         metadata.append(record)
     return metadata
 
@@ -222,8 +265,14 @@ def _configure_link_mode(result, topology, links, link_mode):
 def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator,
                         charge=0, spin=1, *, ml_long_range=False, force_group=0,
                         implementation="auto", coordinate_transform: Callable | None = None,
-                        link_atom_distances=None, link_mode="fixed") -> dict:
-    """Construct upstream mechanical ML/MM with fixed or scaled link-H sites.
+                        link_atom_distances=None, link_mode="fixed", method="qmmm",
+                        diagnostics=None) -> dict:
+    """Construct mechanical ML/MM with shared upstream fixed/scaled link sites.
+
+    ``method='oniom'`` retains every boundary-crossing MM bonded term and uses
+    an uncapped low-level subtraction, with an isolated high-level ML model.
+    ``'qmmm'`` uses upstream's cap-based bonded-term removal. Both modes default
+    to fixed links. ONIOM scaled links retain the ASE covalent-radius ratio.
 
     ``spin`` is the spin multiplicity.  ``ml_long_range=False`` evaluates an
     isolated ASE model and retains MM electrostatics between ML periodic images.
@@ -242,7 +291,7 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
     ``'scaled'`` replaces just those sites with TwoParticleAverageSite and
     ``r_H = (1-g)*r_ML + g*r_MM``, using constant
     ``g = (covalent_radius_ML + covalent_radius_H)/(covalent_radius_ML + covalent_radius_MM)``
-    from the pinned upstream radius table. Fixed ``link_atom_distances`` overrides
+    from the pinned upstream radius table (ASE radii for ONIOM). Fixed ``link_atom_distances`` overrides
     are accepted only with ``link_mode='fixed'``. OpenMM propagates cap forces to
     both real parents for either virtual-site definition.
     """
@@ -252,6 +301,10 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
 
     if implementation not in ("auto", "native", "backport"):
         raise ValueError("implementation must be auto, native, or backport")
+    if method not in ("oniom", "qmmm"):
+        raise ValueError("method must be oniom or qmmm")
+    if method == "oniom" and ml_long_range:
+        raise ValueError("oniom requires ml_long_range=False for its isolated ML model")
     if link_mode not in ("fixed", "scaled"):
         raise ValueError("link_mode must be fixed or scaled")
     if link_mode == "scaled" and link_atom_distances is not None:
@@ -269,8 +322,18 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
         raise ValueError("ml_atoms must contain unique, valid atom indices")
     selected = [int(i) for i in selected]
     topology_atoms = list(topology.atoms())
-    if any(topology_atoms[i].element is None or mm_system.isVirtualSite(i) for i in selected):
+    virtual = [i for i in selected if mm_system.isVirtualSite(i)]
+    if (any(topology_atoms[i].element is None and i not in virtual for i in selected)
+            or (method == "qmmm" and virtual)):
         raise ValueError("Selected ML atoms must be physical atoms with elements defined")
+    physical = [i for i in selected if i not in virtual]
+    if not physical:
+        raise ValueError("Selected ML region must contain physical atoms")
+    if virtual:
+        import warnings
+        warnings.warn(f"{len(virtual)} ML-region virtual site(s) are excluded from the ML potential; "
+                      "their real-system MM interactions and ML-internal exclusions are retained.",
+                      stacklevel=2)
     links = findLinkBonds(topology, selected)
     reasons = _native_reasons(topology, mm_system, links, ml_long_range)
     if implementation == "native" and reasons:
@@ -278,13 +341,47 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
     use_native = implementation != "backport" and not reasons
     periodic = bool(mm_system.usesPeriodicBoundaryConditions())
     ml_pbc = periodic and ml_long_range
-    if coordinate_transform is None and periodic and not ml_long_range:
-        coordinate_transform = _CoimageSelected(topology, selected, links)
-    impl = _ASEPotential(calculator, charge, spin, periodic, ml_pbc, coordinate_transform)
+    if coordinate_transform is None and not ml_long_range and (periodic or method == "oniom"):
+        transform = _CoimageOniom if method == "oniom" else _CoimageSelected
+        coordinate_transform = transform(topology, physical, links)
+    if diagnostics is not None:
+        diagnostics.clear()
+        diagnostics.update(mode="symbolic" if method == "oniom" else "mechanical",
+                           real_ml_indices=np.asarray(physical, dtype=int),
+                           link_ml_indices=np.asarray([ml for ml, _ in links], dtype=int),
+                           link_mm_indices=np.asarray([mm for _, mm in links], dtype=int))
+    impl = _ASEPotential(calculator, charge, spin, periodic, ml_pbc, coordinate_transform, diagnostics)
     args = dict(mlLongRange=ml_long_range)
     if link_atom_distances is not None:
         args["linkAtomDistances"] = list(link_atom_distances)
-    if use_native:
+    if method == "oniom":
+        import copy
+        from .mlmm import carve_mm_system
+        if use_native:
+            from openmmml.embeddings import utilities
+        else:
+            from ._vendor.openmmml import utilities
+        system = carve_mm_system(mm_system, selected)
+        new_topology = copy.deepcopy(topology)
+        distances = args.get("linkAtomDistances", [])
+        if len({mm for _, mm in links}) < len(links):
+            # ONIOM permits several ML cuts to the same MM parent. Reuse the
+            # upstream site builder per bond to preserve that region support.
+            caps = []
+            for link in links:
+                n_before = new_topology.getNumAtoms()
+                added, step_mapping = utilities.addLinkAtomSites(new_topology, [system], [link], distances)
+                if step_mapping != list(range(n_before)):
+                    raise ValueError("Upstream link sites no longer preserve original particle indices")
+                caps.extend(added)
+            mapping = list(range(topology.getNumAtoms()))
+        else:
+            caps, mapping = utilities.addLinkAtomSites(new_topology, [system], links, distances)
+        if mapping != list(range(topology.getNumAtoms())):
+            raise ValueError("Upstream link sites no longer preserve original particle indices")
+        result = dict(system=system, topology=new_topology, oldToNew=mapping)
+        impl.addForces(new_topology, system, physical+caps, force_group)
+    elif use_native:
         result = _potential(impl).createMixedSystem(
             topology, mm_system, selected, removeConstraints=True, forceGroup=force_group,
             embedding="mechanical", returnInfo=True, **args)
@@ -297,21 +394,28 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
             a, b, _ = system.getConstraintParameters(index)
             if a in mapped_ml and b in mapped_ml:
                 system.removeConstraint(index)
-    link_metadata = _configure_link_mode(result, topology, links, link_mode)
+    link_metadata = _configure_link_mode(result, topology, links, link_mode, method=method)
     result["implementation"] = "openmmml-native" if use_native else "openmmml-backport"
     result["provenance"] = dict(
         upstream_reference_sha=UPSTREAM_SHA,
         source_sha256=_source_hashes(use_native),
         openmm_version=openmm.version.version,
         openmmml_version=_version("openmmml"),
-        embedding="mechanical", link_mode=link_mode,
+        embedding="mechanical", method=method, link_mode=link_mode,
+        mm_boundary_terms=("all crossing bonded terms retained" if method == "oniom"
+                           else "upstream cap-based bonded-term removal"),
         cap_model=("fixed-distance LocalCoordinatesSite" if link_mode == "fixed"
                    else "scaled TwoParticleAverageSite"),
-        link_atoms=link_metadata, link_radius_reference_sha=UPSTREAM_SHA,
+        link_atoms=link_metadata,
+        link_radius_reference_sha=(None if method == "oniom" and link_mode == "scaled" else UPSTREAM_SHA),
+        scaled_radius_source=("ASE covalent_radii" if method == "oniom" else "OpenMM-ML covalent radii"),
+        dispersion_correction="OpenMM convention with all System particles, including neutral link sites",
         ml_long_range=ml_long_range, ml_pbc=ml_pbc,
         mm_ml_image_electrostatics="subtracted" if ml_pbc else "retained",
         coordinate_transform=coordinate_transform is not None,
-        image_convention=("selected-component coimage with cap-parent bonds"
+        image_convention=("whole-molecule coimage anchored on real ML atoms"
+                          if isinstance(coordinate_transform, _CoimageOniom) else
+                          "selected-component coimage with cap-parent bonds"
                           if isinstance(coordinate_transform, _CoimageSelected) else
                           "caller-supplied lattice translations" if coordinate_transform is not None else
                           "periodic ASE" if ml_pbc else "input molecular image"),

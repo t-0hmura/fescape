@@ -111,7 +111,7 @@ def validate_engine(engine_cfg: Dict[str, Any]) -> None:
     if not isinstance(engine_cfg.get("ml_long_range", False), bool):
         raise ValueError("engine.ml_long_range must be true or false")
     if engine_cfg.get("link_mode", "fixed") not in ("fixed", "scaled"):
-        raise ValueError("engine.link_mode must be 'fixed' or 'scaled' (qmmm link placement)")
+        raise ValueError("engine.link_mode must be 'fixed' or 'scaled' (oniom/qmmm link placement)")
     import math
     for key, default in (("timestep_fs", 0.5), ("pressure_bar", 1.0), ("friction_per_ps", 1.0)):
         value = engine_cfg.get(key, default)
@@ -123,6 +123,8 @@ def validate_engine(engine_cfg: Dict[str, Any]) -> None:
     m = engine_cfg.get("method", "oniom")
     if m not in ("oniom", "qmmm"):
         raise ValueError(f"unknown engine.method {m!r}; use 'oniom' (subtractive, default) or 'qmmm' (additive)")
+    if mode == "mlmm" and m == "oniom" and engine_cfg.get("ml_long_range", False):
+        raise ValueError("engine.method: oniom requires ml_long_range: false (isolated ML model)")
     embedding = str(engine_cfg.get("embedding", "mechanical")).lower()
     if embedding != "mechanical":
         raise ValueError(f"engine.embedding must be 'mechanical', got {embedding!r}")

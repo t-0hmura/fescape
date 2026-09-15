@@ -171,6 +171,7 @@ def test_force_debug_separates_mm_restraint_and_mlmm_groups(tmp_path):
     engine = OpenMMEngine(cvset, "unused.parm7", [0, 1], engine_kw={"mlip": "mm"})
     engine.enable_force_debug(tmp_path, interval=1, top_n=2)
     engine.system, engine.context, engine.integrator, engine.topology = system, context, integrator, top
+    engine._old_to_new = np.arange(top.getNumAtoms())
     engine._built = True
     summary = engine._capture_force_diagnostics("fixture")
 

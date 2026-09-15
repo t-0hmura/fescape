@@ -335,19 +335,23 @@ def test_oniom_energy_is_ml_minus_mm_model(tmp_path):
 
 @pytest.mark.parametrize("periodic", [False, True], ids=["NoCutoff", "PME"])
 def test_symbolic_oniom_matches_literal_reference_energy_and_forces(tmp_path, periodic):
-    """Cancel model-MM terms before Context creation without changing the literal ONIOM Hamiltonian.
+    """Compare production scaled sites to the independent literal ONIOM oracle.
 
-    The PME case is the important periodic-image check: zero ML-ML primary-image exceptions must leave exactly
-    the full-real minus vacuum-model residual, including ML periodic-image electrostatics at MM level.
+    Neutral cap particles leave pair forces unchanged. OpenMM's analytical LJ
+    tail uses N/(N+1), so its volume-only term changes with the particle count.
+    Account for that documented upstream convention without relaxing force or
+    energy tolerances or disabling dispersion correction in production.
     """
     mm = pytest.importorskip("openmm")
     app = pytest.importorskip("openmm.app")
     pytest.importorskip("ase")
+    pytest.importorskip("openmmml")
     pmd = pytest.importorskip("parmed")
     import numpy as np
     from ase.calculators.lj import LennardJones
     from openmm import unit
-    from fescout.mlmm import build_ml_force, build_oniom_force, carve_mm_system, mm_app_nocutoff
+    from fescout.mlmm import build_oniom_force, mm_app_nocutoff
+    from fescout.openmmml_adapter import create_mixed_system
 
     top, pos, prm = _ethane_oniom_fixture(tmp_path)
     ML = [0, 2, 3, 4]
@@ -373,24 +377,39 @@ def test_symbolic_oniom_matches_literal_reference_energy_and_forces(tmp_path, pe
     literal = full_mm_system()
     literal.addForce(build_oniom_force(top, ML, LennardJones(), prm, charge=0, spin=1))
     # Production form: [MM(real) - MM(model)] constructed symbolically, then ML(model) added once.
-    symbolic = carve_mm_system(full_mm_system(), ML)
-    symbolic.addForce(build_ml_force(top, ML, LennardJones(), charge=0, spin=1))
+    symbolic = create_mixed_system(top, full_mm_system(), ML, LennardJones(),
+                                   method="oniom", link_mode="scaled")["system"]
 
     def energy_forces(system):
         context = mm.Context(
             system, mm.VerletIntegrator(1.0 * unit.femtoseconds),
             mm.Platform.getPlatformByName("Reference"))
-        context.setPositions(pos * 0.1)
+        padded = np.zeros((system.getNumParticles(), 3))
+        padded[:len(pos)] = pos*0.1
+        context.setPositions(padded)
+        context.computeVirtualSites()
         state = context.getState(getEnergy=True, getForces=True)
         return (
             state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole),
             np.asarray(state.getForces(asNumpy=True).value_in_unit(
-                unit.kilojoule_per_mole / unit.nanometer)),
+                unit.kilojoule_per_mole / unit.nanometer))[:len(pos)],
         )
 
     e_literal, f_literal = energy_forces(literal)
     e_symbolic, f_symbolic = energy_forces(symbolic)
-    assert e_symbolic == pytest.approx(e_literal, rel=0.0, abs=1e-9)
+    tail_shift = 0.0
+    if periodic:
+        full = full_mm_system()
+        with_tail = energy_forces(full)[0]
+        for force in full.getForces():
+            if isinstance(force, mm.NonbondedForce):
+                force.setUseDispersionCorrection(False)
+        tail = with_tail-energy_forces(full)[0]
+        n, capped_n = len(pos), symbolic.getNumParticles()
+        # OpenMM NonbondedForceImpl::calcDispersionCorrection averages over
+        # N(N+1)/2 pairs and multiplies by N^2, even for neutral zero-LJ sites.
+        tail_shift = tail*((capped_n/(capped_n+1))/(n/(n+1))-1)
+    assert e_symbolic == pytest.approx(e_literal+tail_shift, rel=0.0, abs=1e-9)
     np.testing.assert_allclose(f_symbolic, f_literal, rtol=0.0, atol=1e-8)
 
 

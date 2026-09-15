@@ -22,7 +22,8 @@ and committor shooting. `engine.json` records the resolved model and adapter imp
 The current cell and periodicity reach the calculator directly. No AMBER energy or constraints
 are present. `mode: mm` uses the AMBER System unchanged. `mode: mlmm` requires a proper fixed subset.
 
-`method: qmmm` uses the upstream mechanical embedding. `link_mode: fixed` uses fixed ML–H length, direction along the
+Both ML/MM methods default to `link_mode: fixed` and also accept `scaled`.
+`method: qmmm` uses the upstream mechanical embedding. Fixed placement uses fixed ML–H length, direction along the
 ML–MM boundary bond, `LocalCoordinatesSite` force propagation, and upstream removal of the
 bonded terms represented by the capped model. Default link distances use upstream covalent radii.
 The boundary bond itself remains MM. The adapter consumes returned topology/index mappings.
@@ -45,12 +46,25 @@ without that API, MM extra-point cases, and the affected PME/link case use a bou
 upstream backport. Its MIT notice, source SHA and local corrections are recorded in
 `src/fescout/_vendor/openmmml/PROVENANCE.md`. No installed package or global registry is patched.
 
-`method: oniom` uses the isolated scaled-link high term:
-`r_H = r_ML + g (r_MM-r_ML)`, with covalent-radius ratio `g` and analytic force redistribution.
-Its MM residual is constructed by removing ML-internal bonded terms and primary-image ML–ML
+`method: oniom` uses the same native/backported link-site builder and ASE bridge, with an isolated
+high-level model. Fixed uses upstream covalent radii; scaled uses `r_H = r_ML + g (r_MM-r_ML)`
+with the ASE covalent-radius ratio. Both coordinate and force transformations are owned by OpenMM
+virtual sites. ONIOM supports multiple cuts to the same MM parent by calling the upstream site
+builder per bond in that case. The low-level model contains only original selected particles,
+without link H or new cap MM parameters. Its MM residual removes ML-internal bonded terms and primary-image ML–ML
 nonbonded interactions before integration. This carved Hamiltonian retains the MM image/tail
 conventions; it is not claimed to equal literal finite-cutoff PME minus NoCutoff for every
-separation. The Reference-only explicit subtraction helper is a bounded diagnostic oracle.
+separation. All boundary-crossing bonded MM terms are retained. `ml_long_range: true` is rejected
+for ONIOM. Full-topology molecular connectivity and real-ML-only image anchors define its
+coimaging, including ML fragments connected through MM atoms. The scaled manual-force and
+Reference-only explicit subtraction helpers are independent diagnostic oracles, not MD paths.
+
+Appending neutral zero-LJ sites leaves MM pair interactions unchanged, but OpenMM's analytical
+dispersion correction uses an `N/(N+1)` normalization involving all System particles. Both site-based
+methods use that upstream convention. Relative to a calculation without cap particles, this can
+shift a volume-dependent energy term (and the NPT volume weight), even with scaled links and
+unchanged MM parameters. Force-equivalence tests separate that known tail shift from coordinate
+derivatives; dispersion correction is not disabled or replaced by a local formula.
 
 Charge and spin multiplicity describe the capped ML subsystem (the whole physical system in
 pure ML). Electron-count parity is checked. Normal MM bonded terms retain whole-molecule

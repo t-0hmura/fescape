@@ -19,13 +19,14 @@ committors from unbiased trajectories.
 MM constraints or MM virtual sites. An input containing extra-point particles must be converted to
 physical atoms with corresponding CV indices before selecting pure ML.
 
-For ML/MM, `method: qmmm` supports `link_mode: fixed` (default) and `link_mode: scaled`.
+For ML/MM, both `method: oniom` (default) and `method: qmmm` support
+`link_mode: fixed` (default) and `link_mode: scaled`.
 Fixed placement retains the upstream ML–H distance; scaled placement uses a constant fraction
 of the ML–MM displacement. Link-capable development
-installations use the native embedding; stable OpenMM-ML installations use the included upstream
-backport. Scaled placement changes only the cap virtual site after upstream system construction.
-`method: oniom` (default) uses a separate **scaled-link** isolated model and carved MM
-residual. Their boundary and periodic conventions differ; see [DESIGN.md](docs/DESIGN.md).
+installations use native link-site construction; stable OpenMM-ML installations use the included
+upstream backport. Both modes use OpenMM virtual sites for cap placement and force propagation.
+`oniom` retains all boundary-crossing MM bonded terms; `qmmm` uses the upstream cap-based
+removal rules. Their boundary and periodic conventions are described in [DESIGN.md](docs/DESIGN.md).
 
 Spatial CVs, bias forces and geometric selections use the simulation cell. Bonded molecules are
 made whole before MM evaluation, and isolated ML components are co-imaged. Periodic ML receives
@@ -34,13 +35,16 @@ the current cell on every evaluation. Molecular imaging does not change normal M
 ```yaml
 engine:
   mode: mlmm
-  method: qmmm
-  link_mode: scaled        # fixed | scaled; fixed is the default
+  method: oniom           # oniom | qmmm
+  link_mode: fixed        # fixed | scaled
 ```
 
 For `qmmm`, scaled placement uses `g = (R_ML + R_H)/(R_ML + R_MM)` from the pinned
 upstream radius table, with `r_H = (1-g) r_ML + g r_MM`. OpenMM propagates forces using
-the same weights. `oniom` retains its own ASE radius convention and scaled-link implementation.
+the same weights. `oniom` uses the same scaled virtual-site implementation with ASE covalent
+radii. Fixed distances use the upstream radius table in both modes; for a carbon parent the
+default C–H distance is 1.07 Å. The selected mode and per-link distances/scales are recorded
+in calculation provenance. Low-level MM models do not contain link H or require cap parameters.
 
 `engine.ensemble` selects `nvt` (default) or `npt`; NPT uses OpenMM's Monte Carlo barostat.
 Reactive ML dynamics defaults to 0.5 fs and Langevin friction 1 ps⁻¹. Validate timestep and ensemble
@@ -221,7 +225,7 @@ to the ML region's total charge and multiplicity (the model reads them each step
 
 The default `method: oniom, embedding: mechanical` is evaluated through symbolic MM cancellation, avoiding
 the large intermediate `MM(real) − MM(model)` forces of literal subtractive ONIOM. `method: qmmm` exposes the
-upstream fixed-distance link-H mechanical embedding. Mechanical embedding is the only supported embedding mode.
+upstream link-H mechanical embedding. Both support fixed/scaled links; mechanical embedding is the only supported embedding mode.
 
 | `mlip` | library | default `ml_model` (selectable) | default `precision` |
 |---|---|---|---|
@@ -261,10 +265,10 @@ selector against the topology and endpoint geometries (their fixed sorted union)
 
 Add **`exclude_backbone: true`** to drop protein main-chain atoms so only side chains are ML (PRO/HYP keep
 their ring). That turns each protein cut from a polar peptide C–N into a clean **Cα–Cβ** C–C bond, capped for
-the ML potential by a **link-H** (`oniom`: scaled displacement; `qmmm`: selected fixed/scaled placement; forces are
+the ML potential by a **link-H** (fixed by default, or scaled; forces are
 propagated to both real parents). `engine.charge`/`spin` describe the ML region **including** each link-H (one added electron
 apiece — an odd cut count flips the spin parity, checked at load). Boundary bonds are checked: a non-C–C cut
-**warns** (works, but poorer QM/MM practice), a cut through a bond to H **errors**. ML-region selections containing MM virtual sites are rejected; MM-region virtual sites remain supported.
+**warns** (works, but poorer QM/MM practice), a cut through a bond to H **errors**. ML-region selections containing MM virtual sites are rejected by the CLI; MM-region virtual sites remain supported.
 
 ### Running across GPUs / drivers / CPU
 
