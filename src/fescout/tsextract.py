@@ -149,7 +149,8 @@ def _clear_old_ts(out: Path) -> None:
 
 
 def select_shooting_points(method_dir, prefix: str, cvset, n_points: int,
-                           barrier_s: Optional[float] = None, tol: float = 0.05) -> List[dict]:
+                           barrier_s: Optional[float] = None, tol: float = 0.05,
+                           *, reweight: bool = False, seed: int = 90001) -> List[dict]:
     """Recorded frames near a barrier, with coordinates AND each frame's periodic cell in Angstrom.
 
     ``barrier_s`` picks WHICH barrier to shoot (a multi-step run has several); when None it falls back to
@@ -163,6 +164,8 @@ def select_shooting_points(method_dir, prefix: str, cvset, n_points: int,
     from fescout.string import String
 
     md = Path(method_dir)
+    if reweight:
+        return _weighted_shooting_points(md, prefix, cvset, n_points, barrier_s, tol, seed)
     nc = md / f"{prefix}.nc"
     if not nc.exists():
         return []
@@ -183,6 +186,78 @@ def select_shooting_points(method_dir, prefix: str, cvset, n_points: int,
     return [{"positions_ang": frames[i], "box_ang": _box_vectors(boxes[i]) if boxes is not None else None,
              "frame": idx, "s_frame": float(s_frames[idx]), "barrier_s": float(barrier_s)}
             for i, idx in enumerate(pick)]
+
+
+def _weighted_shooting_points(md, prefix, cvset, n_points, barrier_s, tol, seed):
+    """Uniformly select recorded, decorrelated frames and retain their MBAR importance weights.
+
+    The MBAR solve uses the coordinate recording's OWN CV rows. Its sampling frequency may differ
+    from the PMF's CV series. Uniform sampling without replacement preserves the relative importance
+    weights; drawing according to those weights and weighting again would apply the bias twice.
+    """
+    from .fes import path_cv, reweight_umbrella_samples
+
+    required = [md / f"{prefix}.nc", md / f"{prefix}.npz", md / "fes.npz", md / "string_final.npy"]
+    missing = [p.name for p in required if not p.exists()]
+    if missing:
+        raise ValueError("ensemble committor needs stationary window recordings; missing "
+                         f"{missing}. Run umbrella/string with fes.record_stride > 0, or explicitly "
+                         "set n_shot_points: 1 to test only the candidate structure.")
+    with np.load(md / "fes.npz") as saved:
+        for key in ("window_force_constants", "kT", "lambda"):
+            if key not in saved:
+                raise ValueError(f"fes.npz lacks {key}; recollect the FES with the sampling parameters "
+                                 "that produced these windows before ensemble committor analysis")
+        centers = np.load(md / "string_final.npy")
+        forces = np.array(saved["window_force_constants"], float)
+        if forces.shape != (len(centers), len(cvset)):
+            raise ValueError("saved window force table must provide every window and CV")
+        kT, lam = float(saved["kT"]), float(saved["lambda"])
+        if barrier_s is None:
+            barrier_s = float(saved["s"][np.nanargmax(saved["F_s"])])
+    if n_points < 1 or not np.isfinite(tol) or not 0 < tol <= 1 or not np.isfinite(barrier_s):
+        raise ValueError("invalid number of shooting points or TS region")
+    with np.load(md / f"{prefix}.npz") as record:
+        if not all(key in record for key in ("cv", "window", "step")):
+            raise ValueError("recorded frames need cv, window and step provenance for reweighting")
+        cv, windows, steps = [np.array(record[k]) for k in ("cv", "window", "step")]
+    if cv.ndim != 2 or windows.shape != (len(cv),) or steps.shape != (len(cv),):
+        raise ValueError("coordinate-recording CV/window/step lengths do not match")
+    if np.any(windows != windows.astype(int)) or np.any((windows < 0) | (windows >= len(centers))):
+        raise ValueError("recording contains invalid source-window indices")
+    groups = [np.flatnonzero(windows == i) for i in range(len(centers))]
+    if any(len(idx) == 0 for idx in groups):
+        raise ValueError("all umbrella windows need coordinate recordings for ensemble reweighting")
+    if any(np.any(np.diff(steps[idx]) <= 0) for idx in groups):
+        raise ValueError("recorded steps must increase within each stationary window")
+    from .fes import KB_KCAL
+    info = reweight_umbrella_samples(
+        [cv[idx] for idx in groups], centers, 1.0, cvset,
+        fes_kw={"temperature_K": kT / KB_KCAL, "decorrelate": True,
+                "window_force_by_index": {i: force.tolist() for i, force in enumerate(forces)}})
+    mapping = np.array([groups[int(w)][int(i)] for w, i in
+                        zip(info["sample_windows"], info["sample_indices"])], int)
+    s, _ = path_cv(info["cv"], centers, lam, cvset)
+    eligible = np.flatnonzero((np.abs(s - barrier_s) <= tol) & (info["weights"] > 0))
+    if not len(eligible):
+        raise ValueError("no decorrelated recorded configurations in the requested TS region; "
+                         "extend nearby stationary windows or review committor.selection_width")
+    pool_weights = info["weights"][eligible]
+    pool_weights = pool_weights / pool_weights.sum()
+    rng = np.random.default_rng(seed)
+    pick = np.sort(rng.choice(eligible, size=min(n_points, len(eligible)), replace=False))
+    weights = info["weights"][pick]
+    weights = weights / weights.sum()
+    frame_indices = mapping[pick]
+    frames, boxes = _read_frames(md / f"{prefix}.nc", frame_indices.tolist())
+    return [{"positions_ang": frames[j], "box_ang": _box_vectors(boxes[j]) if boxes is not None else None,
+             "frame": int(idx), "window": int(windows[idx]), "step": int(steps[idx]),
+             "weight": float(weights[j]), "s_frame": float(s[pick[j]]),
+             "barrier_s": float(barrier_s), "selection_width": float(tol),
+             "pool_size": int(len(eligible)), "pool_effective_samples": float(1 / np.sum(pool_weights**2)),
+             "selection_method": "uniform_subset_of_decorrelated_recordings_with_mbar_weights",
+             "sampling_kT": kT}
+            for j, idx in enumerate(frame_indices)]
 
 
 def _box_vectors(box6: np.ndarray) -> np.ndarray:

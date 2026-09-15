@@ -50,12 +50,16 @@ fes:    {window_force: 60, window_steps: 200000, n_bins_s: 50, sample_stride: 10
 #   segments:
 #     - {from_cv: [1.43, 3.30], to_cv: [2.80, 1.54], n_windows: 16}
 
-# `ts`: unbiased shooting from PMF candidates; inspect pointwise pB, uncertainty and censoring
+# Preview: fescout committor -c system.yaml -w run --dry-run
+# Run:     fescout committor -c system.yaml -w run
+# Uses stationary window recordings; completed configurations resume automatically.
 # committor:
+#   source: umbrella          # umbrella or string; auto is valid when only one method is present
 #   basin_R: {cv: cv0, op: '<', val: 1.8}
 #   basin_P: {cv: cv0, op: '>', val: 2.5}
+#   n_shot_points: 50          # distinct recorded starting structures, with MBAR weights
 #   n_shots: 100
-#   max_steps: 5000
+#   max_time_ps: 5             # maximum per shot; stops at the first detected R/P entry
 """
 
 
@@ -179,16 +183,28 @@ def umbrella(config, workdir, force, do_fes, phase, window) -> None:
 @main.command()
 @click.option("-c", "--config", "config", required=True)
 @click.option("-w", "--workdir", default=None)
-def ts(config, workdir) -> None:
-    """Committor (pB) validation of the TS from a prior `string`/`umbrella` run.
+@click.option("--method", type=click.Choice(["umbrella", "string"]), default=None,
+              help="which FES supplied the candidates (required if both are present)")
+@click.option("--dry-run", is_flag=True, help="select structures and show the shooting budget without MD")
+def ts(config, workdir, method, dry_run) -> None:
+    """Assess candidate TS ensembles with unbiased committor shooting.
 
-    Needs `committor.basin_R` and `committor.basin_P` (CV-space predicates) in the config."""
+    Uses stationary umbrella recordings from either method; resumes completed configurations.
+    Define committor.basin_R/basin_P, or one adjacent basin pair per reaction step."""
     from .config import load_config
     from .stages.ts import run_committor_stage
     cfg = load_config(config)
+    if method:
+        cfg["committor"]["source"] = method
     wd = workdir or cfg["_root"]
-    out = run_committor_stage(cfg, wd, logger=click.echo)
+    try:
+        out = run_committor_stage(cfg, wd, logger=click.echo, dry_run=dry_run)
+    except (ValueError, FileNotFoundError) as exc:
+        raise click.ClickException(str(exc)) from exc
     click.echo(f"[fescout] committor -> {out}")
+
+
+main.add_command(ts, name="committor")
 
 
 @main.command()
@@ -210,7 +226,7 @@ def status(config, workdir) -> None:
     for stage, done in rows.items():
         click.echo(f"  {'[x]' if done else '[ ]'} {label.get(stage, stage)}")
     click.echo(f"  {'[x]' if _done(wd, 'umbrella', cfg) else '[ ]'} umbrella")
-    click.echo(f"  {'[x]' if _done(wd, 'committor') else '[ ]'} committor")  # existence-only (manual step)
+    click.echo(f"  {'[x]' if _done(wd, 'committor', cfg) else '[ ]'} committor")
 
 
 # per-stage subcommands (each runs just that stage; idempotent unless --force)

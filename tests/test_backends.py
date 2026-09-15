@@ -137,6 +137,37 @@ def test_build_ase_calculator_propagates_mlip_compile(monkeypatch, mlip, builder
     assert seen["args"][-1] is True
 
 
+@pytest.mark.parametrize("compile_requested", [False, True])
+@pytest.mark.parametrize("precision,dtype", [("fp32", "float32"), ("fp64", "float64")])
+def test_uma_settings_do_not_depend_on_upstream_named_preset(monkeypatch, compile_requested, precision, dtype):
+    """An upstream preset that enables compile must not override the user's explicit false."""
+    import sys
+    from types import ModuleType, SimpleNamespace
+    import fescout.backends as backends
+
+    seen = {}
+
+    def predictor(model, **kwargs):
+        seen.update(kwargs)
+        return object()
+
+    modules = {}
+    for name in ("fairchem", "fairchem.core", "fairchem.core.units", "fairchem.core.units.mlip_unit",
+                 "fairchem.core.units.mlip_unit.api", "fairchem.core.units.mlip_unit.api.inference"):
+        modules[name] = ModuleType(name)
+        monkeypatch.setitem(sys.modules, name, modules[name])
+    modules["fairchem.core"].pretrained_mlip = SimpleNamespace(get_predict_unit=predictor)
+    modules["fairchem.core"].FAIRChemCalculator = lambda unit, task_name: (unit, task_name)
+    modules["fairchem.core.units.mlip_unit.api.inference"].InferenceSettings = SimpleNamespace
+    monkeypatch.setattr(backends, "_resolve_device", lambda _: "cpu")
+    result = backends._build_uma("uma-s-1p2", precision, "cpu", "omol", compile_requested)
+    settings = seen["inference_settings"]
+    assert settings.compile is compile_requested
+    assert settings.base_precision_dtype == dtype
+    assert settings.tf32 is False
+    assert result[1] == "omol"
+
+
 # --- build_ase_calculator ----------------------------------------------------------------------
 
 def test_build_ase_calculator_mm_has_no_calc():

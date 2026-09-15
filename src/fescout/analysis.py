@@ -61,11 +61,40 @@ def plot_pmf(fes_result: dict, path: str | Path) -> None:
     fig, ax = plt.subplots(figsize=(5, 3.5))
     dF = fes_result.get("dF_s")
     if dF is not None and np.any(np.isfinite(dF)):
-        ax.fill_between(s, F - dF, F + dF, alpha=0.25)
+        ax.fill_between(s, F - dF, F + dF, alpha=0.25, label="MBAR ±1 standard error (pointwise)")
+        ax.legend(fontsize=8)
     ax.plot(s, F, "-o", ms=3)
     ax.set_xlabel("path progress  s"); ax.set_ylabel("free energy (kcal/mol)")
     barrier = forward_barrier(F)
-    ax.set_title(f"PMF along the string  (barrier {barrier:.1f} kcal/mol)")
+    ax.set_title(f"PMF along the configured path  (barrier {barrier:.1f} kcal/mol)")
+    fig.tight_layout(); fig.savefig(path, dpi=150); plt.close(fig)
+
+
+def plot_committor(result: dict, path: str | Path) -> None:
+    """Pointwise shooting precision and configuration-weighted histogram, without TS certification."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    points = result["per_point"]
+    q = np.array([np.nan if p["pB"] is None else p["pB"] for p in points])
+    ci = np.array([[np.nan if x is None else x for x in p["pB_ci95"]] for p in points])
+    weights = np.array([p.get("weight", 1.) for p in points])
+    finite = np.isfinite(q) & np.isfinite(ci).all(axis=1)
+    fig, axes = plt.subplots(1, 2, figsize=(9, 3.5))
+    if finite.any():
+        p = q[finite]
+        axes[0].errorbar(np.flatnonzero(finite) + 1, p,
+                        yerr=np.maximum(0., np.array([p - ci[finite, 0], ci[finite, 1] - p])),
+                        fmt="o", ms=3, capsize=2)
+        axes[1].hist(p, bins=np.linspace(0, 1, 11), weights=weights[finite]/weights[finite].sum())
+    else:
+        axes[0].text(.5, .5, "No committed trajectories", transform=axes[0].transAxes, ha="center")
+    axes[0].axhline(.5, color="0.4", ls="--")
+    axes[0].set(xlabel="Starting configuration", ylabel="qP (pointwise Wilson 95% interval)", ylim=(-.03, 1.03))
+    axes[1].axvline(.5, color="0.4", ls="--")
+    axes[1].set(xlabel="Estimated qP", ylabel="Configuration-weighted probability", xlim=(0, 1))
+    censored = sum(p["n_uncommitted"] for p in points)
+    fig.suptitle(f"Committor diagnostic — {censored} unresolved shots; histogram includes shot noise", fontsize=10)
     fig.tight_layout(); fig.savefig(path, dpi=150); plt.close(fig)
 
 

@@ -70,6 +70,7 @@ SWARM_KW: Dict[str, Any] = {
 # sample_stride feeds MBAR; record_stride writes TS/committor structures; energy_stride is separate because
 # an OpenMM energy read evaluates the PythonForce MLIP again.
 FES_KW: Dict[str, Any] = {"window_force": 60.0, "window_force_by_index": None,
+                          "convergence_blocks": 4,
                           "window_steps": 200000, "window_equil_steps": 20000,
                           "n_bins_s": 50, "record_stride": 10, "sample_stride": None,
                           "energy_stride": 0, "mbar_device": "auto",
@@ -78,7 +79,9 @@ FES_KW: Dict[str, Any] = {"window_force": 60.0, "window_force_by_index": None,
                               "require_internal_maximum",
                           )}}
 # committor (the `ts` command): shoot unbiased trajectories from the TS, classify into the R / P basins.
-COMMITTOR_KW: Dict[str, Any] = {"n_shots": 100, "max_steps": 5000, "check_every": 50, "n_shot_points": 1,
+COMMITTOR_KW: Dict[str, Any] = {"n_shots": 100, "max_steps": 5000, "check_every": 1, "n_shot_points": 50,
+                                "max_time_ps": None, "selection_width": 0.05, "seed": 90001,
+                                "source": "auto",
                                 "basin_R": None, "basin_P": None,
                                 # optional [{basin_R, basin_P}, ...], one per extracted TS in order: a
                                 # multi-step reaction needs ADJACENT basins (TS1: R<->I, TS2: I<->P), not

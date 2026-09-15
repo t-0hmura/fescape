@@ -94,6 +94,9 @@ def finalize_fes(cfg: dict, out, cvset, string, samples, rec_summary, logger=pri
             "not saving results. Increase window overlap, window_steps, or the number of windows.")
     _validate_fes_acceptance(
         fes_result, string, cvset, cfg["fes"], segment_bounds=segment_bounds, label=label)
+    fes_result.update(fesmod.analyze_fes_blocks(
+        samples, string.images, wf, cvset, fes_kw=cfg["fes"], lam=fes_result.get("lambda"),
+        segment_bounds=segment_bounds))
     result["fes"] = fes_result
     # Forward activation barrier = global maximum minus the REACTANT-SIDE basin (lowest point up to the
     # peak), not the full PMF range — the latter over-counts when the product basin is lower than the
@@ -109,6 +112,7 @@ def finalize_fes(cfg: dict, out, cvset, string, samples, rec_summary, logger=pri
         logger(f"[{label}] record_stride=0 -> no TS structure extracted (set record_stride>0 for `ts`)")
 
     analysis.save_results(out, string.images, fes_result)
+    _write_sampling_report(out, fes_result, barrier)
     try:
         analysis.plot_pmf(fes_result, out / "pmf.png")
         if "F_z" in fes_result:
@@ -123,9 +127,39 @@ def _clear_published_fes(out: Path) -> None:
     from .tsextract import _clear_old_ts
 
     out = Path(out)
-    for name in ("fes.npz", "string_final.npy", "pmf.png", "fes_2d.png"):
+    for name in ("fes.npz", "string_final.npy", "pmf.png", "fes_2d.png", "sampling.md"):
         (out / name).unlink(missing_ok=True)
     _clear_old_ts(out)
+
+
+def _write_sampling_report(out, result, barrier):
+    from .render import atomic_write_text
+    lines = ["# Free-energy sampling", "",
+             f"PMF barrier along the configured first-to-last path: **{barrier:.3f} kcal/mol**.", "",
+             "Check that the path runs from the intended reactant to product. A PMF maximum is a "
+             "candidate transition region. Sample support and window overlap passed the configured "
+             "checks; this does not establish time convergence or a dynamical transition state. "
+             "The shaded PMF band is ±1 pointwise MBAR standard error, not a 95% interval.", "",
+             "## Window support", "", "| Window | Retained CV samples | Timeseries effective count |",
+             "|---:|---:|---:|"]
+    for i, (count, effective) in enumerate(zip(result.get("n_samples_uncorrelated", []),
+                                               result.get("timeseries_neff", []))):
+        lines.append(f"| {i} | {count} | {effective:.1f} |")
+    if "block_valid" in result:
+        lines += ["", "## Chronological blocks", "",
+                  "Each row uses the corresponding time block from every window. "
+                  "Compare supported block estimates for drift. These blocks are not independent "
+                  "replicas and do not by themselves define a confidence interval or convergence.", "",
+                  "| Block | Barrier (kcal/mol) | Sampling support |", "|---:|---:|---|"]
+        for i, (valid, value, message) in enumerate(zip(result["block_valid"], result["block_barriers"],
+                                                        result["block_failure_messages"])):
+            number = f"{value:.3f}" if valid and np.isfinite(value) else "unresolved"
+            reason = "passed configured checks" if valid else str(message).replace("|", "/").replace("\n", " ")
+            lines.append(f"| {i + 1} | {number} | {reason} |")
+    lines += ["", "Use `fescout committor --dry-run` to inspect the available starting ensemble and "
+              "shooting budget. Extend the relevant windows if coverage or slow-coordinate "
+              "equilibration is insufficient.", ""]
+    atomic_write_text(Path(out) / "sampling.md", "\n".join(lines))
 
 
 def _validate_fes_acceptance(fes_result, string, cvset, fes_cfg, segment_bounds=None,

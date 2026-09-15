@@ -257,6 +257,7 @@ class OpenMMEngine(MDEngine):
 
     def provenance(self) -> dict:
         """Resolved model, boundary implementation and installed library identities."""
+        from dataclasses import asdict
         from importlib.metadata import PackageNotFoundError, version
         from ..backends import resolve_model, resolve_precision
         versions = {}
@@ -267,20 +268,24 @@ class OpenMMEngine(MDEngine):
                 pass
         info = getattr(self, "_system_info", {})
         result = {"mode": self.mode, "engine": self.cfg, "packages": versions,
+                  "cvs": [asdict(cv) for cv in self.cvset.cvs],
                   "platform": self.platform_name,
                   "implementation": info.get("implementation", "openmm-mm" if self.mode == "mm" else "fescout-oniom"),
                   "adapter": info.get("provenance", {}),
                   "ml_atoms": self.ml_atoms, "input_atom_count": self._input_n_atoms}
+        identity_files = {"topology": self.prmtop_path}
         if self.mode != "mm":
             model = resolve_model(self.cfg["mlip"], self.cfg["ml_model"])
             result.update(model=model, precision=resolve_precision(self.cfg["mlip"], self.cfg["precision"]))
             if model and Path(model).is_file():
-                import hashlib
-                digest = hashlib.sha256()
-                with open(model, "rb") as stream:
-                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                        digest.update(chunk)
-                result["model_sha256"] = digest.hexdigest()
+                identity_files["model"] = model
+        import hashlib
+        for kind, filename in identity_files.items():
+            digest = hashlib.sha256()
+            with open(filename, "rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            result[kind + "_sha256"] = digest.hexdigest()
         return result
 
     def _ml_region_water_atoms(self, topology) -> set:

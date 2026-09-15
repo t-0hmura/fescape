@@ -181,37 +181,114 @@ def assess_committor_points(per_point: list[dict]) -> dict:
 
 
 def committor_distribution(engine, cvset, points, basin_R, basin_P, n_shots: int, max_steps: int,
-                           check_every: int, logger=print) -> dict:
+                           check_every: int, logger=print, *, base_seed: int = 90001,
+                           completed_points=None, on_point=None) -> dict:
     """Committor distribution over a shooting-point ensemble near the barrier.
 
     Points may be coordinate arrays, or dictionaries with ``positions_ang`` and ``box_ang`` (3x3 row
     vectors). Array inputs share the engine's initial box. Recorded periodic frames require their own
     boxes; carrying only coordinates would change the starting physical state.
     """
-    per_point = []
-    initial_box = engine.get_box()
+    per_point = list(completed_points or [])
+    if len(per_point) > len(points):
+        raise ValueError("more completed shooting points than selected configurations")
+    initial_box = engine.get_box() if engine is not None else None
     initial_box = None if initial_box is None else np.array(initial_box, dtype=float, copy=True)
     for pi, point in enumerate(points):
+        if pi < len(completed_points or []):
+            continue
         if isinstance(point, dict):
             pos, box = point["positions_ang"], point["box_ang"]
             if box is None and initial_box is not None:
                 raise ValueError("periodic committor shooting frame has no recorded box")
-            metadata = {k: point[k] for k in ("frame", "s_frame", "barrier_s") if k in point}
+            metadata = {k: v for k, v in point.items() if k not in ("positions_ang", "box_ang")}
         else:
             pos, box, metadata = point, initial_box, {}
         res = shoot_committor(engine, cvset, pos, basin_R, basin_P, n_shots, max_steps, check_every,
-                              base_seed=90001 + 1009 * pi, logger=lambda *_: None, box_ang=box)
+                              base_seed=base_seed + 1009 * pi, logger=lambda *_: None, box_ang=box)
         logger(f"[committor] point {pi:2d}: pB={res['pB']:.3f} "
                f"(P={res['n_P']}, R={res['n_R']}, U={res['n_uncommitted']})")
         res.update(metadata)
         res["point_index"] = pi
         per_point.append(res)
-    pBs = np.array([p["pB"] for p in per_point if np.isfinite(p["pB"])])
-    mean = float(np.mean(pBs)) if pBs.size else float("nan")
+        if on_point is not None:
+            on_point(per_point)
+    valid = [p for p in per_point if np.isfinite(p["pB"])]
+    pBs = np.array([p["pB"] for p in valid])
+    weights = np.array([p.get("weight", 1.) for p in valid])
+    mean = float(np.average(pBs, weights=weights)) if pBs.size else float("nan")
+    std = float(np.sqrt(np.average((pBs - mean)**2, weights=weights))) if pBs.size else float("nan")
     logger(f"[committor] distribution over {len(points)} points: <pB>={mean:.3f} "
-           f"(std {float(np.std(pBs)) if pBs.size else float('nan'):.3f})")
+           f"(weighted std {std:.3f})")
     assessment = assess_committor_points(per_point)
     logger(f"[committor] assessment: {assessment['status']}; no automatic TSE validation")
-    return {"pB_mean": mean, "pB_std": float(np.std(pBs)) if pBs.size else float("nan"),
+    return {"pB_mean": mean, "pB_std": std,
+            "mean_scope": "configuration-weighted; conditional on observed commitment when censored",
             "n_points": len(points), "pB_distribution": [p["pB"] for p in per_point],
-            "per_point": per_point, "assessment": assessment, "scientific_status": "committor_screen"}
+            "per_point": per_point, "assessment": assessment,
+            "ensemble": summarize_ensemble(per_point, seed=base_seed),
+            "scientific_status": "committor_screen"}
+
+
+def summarize_ensemble(points, *, seed=90001, n_bootstrap=1000):
+    """Weighted configuration statistics, separating shot noise from intrinsic variation.
+
+    Importance weights describe the selected finite configuration ensemble. The noise subtraction is
+    unbiased over independent binomial shots conditional on those configurations/weights. Bootstrap
+    resamples configurations uniformly, keeping their importance weights, then renormalizes. It does
+    not include MBAR-weight uncertainty or unobserved slow modes. No automatic TSE certification.
+    """
+    m = len(points)
+    raw_weights = np.asarray([p.get("weight", 1.) for p in points], float)
+    if not m:
+        return {"status": "insufficient_structures", "n_structures": 0}
+    if np.any(~np.isfinite(raw_weights)) or np.any(raw_weights <= 0):
+        raise ValueError("configuration weights must be finite and positive")
+    weights = raw_weights / raw_weights.sum()
+    counts = np.asarray([p["n_shots"] for p in points], int)
+    pcounts = np.asarray([p["n_P"] for p in points], int)
+    unresolved = np.asarray([p["n_uncommitted"] for p in points], int)
+    if np.any(counts < 1) or np.any(pcounts < 0) or np.any(unresolved < 0) or np.any(pcounts + unresolved > counts):
+        raise ValueError("invalid committor outcome counts")
+    if n_bootstrap < 1:
+        raise ValueError("n_bootstrap must be positive")
+    out = {"n_structures": m, "configuration_weights": weights.tolist(),
+           "effective_structures": float(1 / np.sum(weights**2)),
+           "max_censored_fraction": float(np.max(unresolved / counts)),
+           "weighted_censoring_bounds": [float(weights @ (pcounts / counts)),
+                                           float(weights @ ((pcounts + unresolved) / counts))],
+           "weight_scope": "selected_configurations; conditional on estimated MBAR weights",
+           "dynamical_tse_validated": False}
+    if np.any(unresolved):
+        return {**out, "status": "censored_inconclusive",
+                "next_action": "Extend the shooting horizon for unresolved configurations; "
+                               "the committed-only distribution may be biased."}
+    if m < 2 or np.any(counts < 2):
+        return {**out, "status": "insufficient_structures_or_shots",
+                "next_action": "Use multiple configurations and at least two shots each to estimate spread."}
+    estimates = pcounts / counts
+
+    def moments(p, w, n):
+        w = w / w.sum(axis=-1, keepdims=True)
+        mean = np.sum(w * p, axis=-1)
+        variance = np.sum(w * (p - mean[..., None])**2, axis=-1)
+        noise = np.sum(w * (1 - w) * p * (1 - p) / (n - 1), axis=-1)
+        return mean, variance, variance - noise
+
+    mean, observed, intrinsic = moments(estimates, weights, counts)
+    rng = np.random.default_rng(seed)
+    draws = rng.integers(0, m, size=(n_bootstrap, m))
+    boot_mean, _, boot_variance = moments(estimates[draws], raw_weights[draws], counts[draws])
+    hist, edges = np.histogram(estimates, bins=np.linspace(0, 1, 11), weights=weights)
+    return {**out, "status": "distribution_estimated",
+            "mean": float(mean), "mean_ci95": np.quantile(boot_mean, [.025, .975]).tolist(),
+            "observed_std": float(np.sqrt(observed)),
+            "intrinsic_variance": float(intrinsic),
+            "intrinsic_std": float(np.sqrt(max(0., intrinsic))),
+            "intrinsic_variance_ci95": np.quantile(boot_variance, [.025, .975]).tolist(),
+            "histogram_edges": edges.tolist(), "histogram_probability": hist.tolist(),
+            "bootstrap_unit": "configuration; uniform resampling with retained importance weights",
+            "n_bootstrap": n_bootstrap,
+            "next_action": "Inspect the center and intrinsic spread around 0.5, pointwise uncertainty, "
+                           "and agreement across independent sampling blocks. A pooled mean or "
+                           "confidence interval containing 0.5 alone does not validate a TSE."}

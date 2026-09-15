@@ -53,7 +53,7 @@ def test_stage_persists_censoring_and_candidate_status(tmp_path, monkeypatch, n_
     monkeypatch.setitem(sys.modules, "fescout.engines.openmm_nnpmm",
                         SimpleNamespace(OpenMMEngine=UncommittedEngine))
     monkeypatch.setattr(cvsetup, "build_cvset", lambda specs: SimpleNamespace(names=["x"]))
-    monkeypatch.setattr(cvsetup, "read_positions_ang", lambda *args: np.zeros((2, 3)))
+    monkeypatch.setattr(cvsetup, "read_state_ang", lambda *args: (np.zeros((2, 3)), np.eye(3) * 10.))
     points = [{"positions_ang": np.zeros((2, 3)), "box_ang": np.eye(3) * (20. + i),
                "frame": i, "s_frame": 0.5, "barrier_s": 0.5} for i in range(n_points)]
     monkeypatch.setattr(ts, "select_shooting_points", lambda *args, **kwargs: points)
@@ -69,7 +69,7 @@ def test_stage_persists_censoring_and_candidate_status(tmp_path, monkeypatch, n_
     assert data["assessment"]["dynamical_tse_validated"] is False
     assert data["assessment"]["status"] == "insufficient_data"
     assert data["n_shot_points_used"] == n_points
-    per_point = data["per_point"] if n_points > 1 else [data]
+    per_point = data["per_point"]
     for i, point in enumerate(per_point):
         assert point["pB"] is None
         assert point["pB_ci95"] == [None, None]

@@ -62,7 +62,9 @@ def inputs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(app, 'AmberPrmtopFile', lambda _: Prm())
     monkeypatch.setattr('fescout.engines.openmm_nnpmm.build_ase_calculator', lambda *a, **k: PairCalculator())
-    return str(pdb), str(tmp_path/'fake.parm7')
+    prm = tmp_path / 'fake.parm7'
+    prm.write_text('Mock topology: two carbon particles, PME and one harmonic bond.\n')
+    return str(pdb), str(prm)
 
 
 @pytest.mark.parametrize('mode,method,charge', [('mm','oniom',0), ('ml','oniom',0), ('mlmm','oniom',1), ('mlmm','qmmm',1)])

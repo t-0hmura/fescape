@@ -131,6 +131,14 @@ def _expected_fp(cfg: dict, workdir: Path, stage: str, man: dict) -> str:
             parts["inter"] = [_sig(p) for p in (cfg.get("intermediates") or [])]
         else:
             parts["rxn"] = cfg.get("reaction_path")
+    elif stage == "committor":
+        explicit_ts = (cfg.get("committor") or {}).get("ts")
+        if explicit_ts and not Path(explicit_ts).is_absolute():
+            explicit_ts = Path(cfg.get("_root", workdir)) / explicit_ts
+        parts.update(com=cfg.get("committor"), eng=_engine_fingerprint(eng),
+                     cvs=cfg.get("cvs"), ml=cfg.get("ml_region"), topo=_sig(cfg.get("topology")),
+                     source_states={s: man.get(s) for s in ("swarm", "umbrella")},
+                     explicit_ts=_sig(explicit_ts))
     return _hash(parts)
 
 

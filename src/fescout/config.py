@@ -178,7 +178,7 @@ def _resolve_engine_charge(cfg: Dict[str, Any]) -> None:
 
 
 def load_config(path: str, *, require_product: bool = True) -> Dict[str, Any]:
-    with open(path) as fh:
+    with open(path, encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh) or {}
     from .backends import resolve_mlip, resolve_mode
     mlip = resolve_mlip((cfg.get("engine") or {}).get("mlip", "uma"))
@@ -221,7 +221,27 @@ def load_config(path: str, *, require_product: bool = True) -> Dict[str, Any]:
     cfg["smwst"] = deep_merge(SMWST_KW, cfg.get("smwst"))
     cfg["swarm"] = deep_merge(SWARM_KW, cfg.get("swarm"))
     cfg["fes"] = deep_merge(FES_KW, raw_fes)
-    cfg["committor"] = deep_merge(COMMITTOR_KW, cfg.get("committor"))
+    raw_committor = cfg.get("committor") or {}
+    cfg["committor"] = deep_merge(COMMITTOR_KW, raw_committor)
+    com = cfg["committor"]
+    for key in ("n_shot_points", "n_shots", "max_steps", "check_every", "seed"):
+        value = com[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"committor.{key} must be a positive integer")
+    if com["source"] not in ("auto", "umbrella", "string"):
+        raise ValueError("committor.source must be auto, umbrella or string")
+    width = com["selection_width"]
+    if isinstance(width, bool) or not isinstance(width, (int, float)) or not np.isfinite(width) or not 0 < width <= 1:
+        raise ValueError("committor.selection_width must be in (0,1], in normalized path progress")
+    if com["max_time_ps"] is not None:
+        value = com["max_time_ps"]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or value <= 0:
+            raise ValueError("committor.max_time_ps must be positive and finite")
+        if "max_steps" in raw_committor:
+            raise ValueError("set either committor.max_time_ps or max_steps, not both")
+        from .engine_defaults import ENGINE_KW as _engine_defaults
+        dt_fs = cfg["engine"].get("timestep_fs", _engine_defaults["timestep_fs"])
+        com["max_steps"] = int(np.ceil(value * 1000.0 / dt_fs))
     def validate_window_force(value, name):
         if isinstance(value, bool):
             raise ValueError(f"{name} must be a positive scalar or one value per CV")
@@ -267,10 +287,9 @@ def load_config(path: str, *, require_product: bool = True) -> Dict[str, Any]:
                 not np.isfinite(_fes_temp) or _fes_temp <= 0):
             raise ValueError(f"fes.temperature_K must be positive and finite, got {_fes_temp!r}.")
         if _fes_temp != engine_temp:
-            warnings.warn(
-                f"fes.temperature_K ({_fes_temp}) != engine.temperature_K ({engine_temp}); "
-                "the PMF will be reweighted at a different temperature than it was sampled at.",
-                stacklevel=2)
+            raise ValueError(
+                f"fes.temperature_K ({_fes_temp}) must match engine.temperature_K ({engine_temp}); "
+                "bias-only MBAR cannot reweight temperature without the physical potential energies.")
     # Fail fast on a bad MBAR device (else the error would surface only at the end-of-run MBAR solve).
     _mbar_dev = str(cfg["fes"].get("mbar_device", "auto")).lower()
     if _mbar_dev not in ("auto", "gpu", "cpu"):
@@ -321,6 +340,9 @@ def load_config(path: str, *, require_product: bool = True) -> Dict[str, Any]:
             f"fes.pcv_lambda must be positive and finite or null, got {_pcv_lambda!r}.")
     if not isinstance(cfg["fes"].get("decorrelate"), bool):
         raise ValueError("fes.decorrelate must be true or false.")
+    blocks = cfg["fes"]["convergence_blocks"]
+    if isinstance(blocks, bool) or not isinstance(blocks, int) or blocks < 0 or blocks == 1:
+        raise ValueError("fes.convergence_blocks must be 0 (off) or an integer >= 2")
     _min_eff = cfg["fes"].get("min_effective_samples")
     if isinstance(_min_eff, bool) or not isinstance(_min_eff, int) or _min_eff < 1:
         raise ValueError(f"fes.min_effective_samples must be a positive integer, got {_min_eff!r}.")

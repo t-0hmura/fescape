@@ -25,6 +25,27 @@ def test_deep_merge_recurses_and_preserves_siblings():
     assert base["minimize"]["steps"] == 5000    # base not mutated
 
 
+def test_committor_time_converts_to_steps_once(tmp_path):
+    p = tmp_path / 'system.yaml'
+    p.write_text(yaml.safe_dump(_min_cfg(engine={'timestep_fs': .5},
+                                         committor={'max_time_ps': 2.3})))
+    cfg = load_config(str(p))
+    assert cfg['committor']['max_steps'] == 4600
+    assert cfg['committor']['check_every'] == 1
+    assert cfg['committor']['n_shot_points'] == 50
+
+
+@pytest.mark.parametrize('settings', [
+    {'n_shot_points': 0}, {'n_shots': True}, {'selection_width': 0},
+    {'max_time_ps': -1}, {'max_time_ps': 1, 'max_steps': 100}, {'source': 'latest'},
+])
+def test_committor_bad_settings_fail_before_md(tmp_path, settings):
+    p = tmp_path / 'system.yaml'
+    p.write_text(yaml.safe_dump(_min_cfg(committor=settings)))
+    with pytest.raises(ValueError, match='committor'):
+        load_config(str(p))
+
+
 def test_deep_merge_returns_independent_copy():
     # mutating a nested dict/list in the merged result must NOT leak back into the base defaults
     base = {"a": {"x": 1}, "lst": [1, 2]}
@@ -52,16 +73,12 @@ def test_fes_temperature_syncs_to_engine(tmp_path):
     assert cfg["fes"]["temperature_K"] == 350.0
 
 
-def test_explicit_fes_temperature_is_respected_with_warning(tmp_path):
-    import warnings
+def test_bias_only_mbar_rejects_different_temperature(tmp_path):
     p = tmp_path / "system.yaml"
     p.write_text(yaml.safe_dump(_min_cfg(engine={"temperature_K": 350.0},
                                          fes={"temperature_K": 310.0})))
-    with warnings.catch_warnings(record=True) as w:
-        warnings.simplefilter("always")
-        cfg = load_config(str(p))
-    assert cfg["fes"]["temperature_K"] == 310.0          # explicit user value kept
-    assert any("temperature" in str(x.message) for x in w)  # but the mismatch is warned
+    with pytest.raises(ValueError, match='bias-only MBAR'):
+        load_config(str(p))
 
 
 def test_load_config_fills_defaults(tmp_path):

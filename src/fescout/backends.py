@@ -269,20 +269,12 @@ def _build_uma(model: str, precision: str, device: str, task: str, mlip_compile:
 
     dev = _resolve_device(device)
     kwargs: Dict[str, Any] = {"device": dev}
-    if precision == "fp64" or mlip_compile:
-        # Raise (never silently downgrade) if fp64 base inference is unavailable — a silent fp32 run under a
-        # requested fp64 is exactly the precision lie the unified flag exists to prevent.
-        try:
-            from fairchem.core.units.mlip_unit.api.inference import InferenceSettings
-        except Exception as exc:  # pragma: no cover
-            raise ImportError(
-                "UMA precision/compilation needs fairchem-core's InferenceSettings (>=2.0); upgrade "
-                "fairchem-core or disable engine.mlip_compile. Missing: " + str(exc)
-            ) from exc
-        settings: Dict[str, Any] = {"compile": mlip_compile}
-        if precision == "fp64":
-            settings["base_precision_dtype"] = "float64"
-        kwargs["inference_settings"] = InferenceSettings(**settings)
+    # Named upstream presets can change between releases (including enabling compilation). Pass the
+    # user's requested precision/compile setting explicitly for both fp32 and fp64.
+    from fairchem.core.units.mlip_unit.api.inference import InferenceSettings
+    kwargs["inference_settings"] = InferenceSettings(
+        compile=mlip_compile, base_precision_dtype="float64" if precision == "fp64" else "float32",
+        tf32=False)
     predictor = pretrained_mlip.get_predict_unit(str(model), **kwargs)
     return FAIRChemCalculator(predictor, task_name=str(task))
 

@@ -107,6 +107,7 @@ FES_KW: Dict[str, Any] = {
     "window_equil_steps": 10000,
     "pcv_lambda": None,      # path-CV smoothing lambda; None => auto = 1/(mean inter-image dist)^2
     "n_bins_s": 50,          # bins along the path progress coordinate s in [0,1]
+    "convergence_blocks": 0,  # optional chronological PMF diagnostics; app default is four blocks
     "temperature_K": 300.0,
     "record_stride": 0,      # if >0 (and a recorder is supplied), record CV+coords every N steps
     "sample_stride": None,   # MBAR CV sampling interval; None keeps the legacy ~2000 samples/window policy

@@ -344,10 +344,38 @@ def collect_parallel(out: Path, n_windows: int, label: str, topology: str, recor
             f"{len(missing)} of {n_windows} windows lack current-generation completion markers "
             f"({missing[:12]}{'...' if len(missing) > 12 else ''}); cannot collect a PMF with a hole.")
 
+    _collect_engine_provenance(out, n_windows)
     rec_summary = None
     if record:
         rec_summary = _concat_recordings(out, n_windows, label, topology, logger=logger)
     return samples, rec_summary
+
+
+def _collect_engine_provenance(out: Path, n_windows: int) -> None:
+    """Publish the physical identity of all contributing windows, never a stale serial identity."""
+    paths = [Path(out) / "_windows" / f"window_{i:04d}" / "engine.json" for i in range(n_windows)]
+    target = Path(out) / "engine.json"
+    target.unlink(missing_ok=True)
+    if not any(p.exists() for p in paths):
+        return  # legacy recordings: downstream reports that physical provenance is unavailable
+    if not all(p.exists() for p in paths):
+        raise RuntimeError("engine provenance is missing from some contributing umbrella windows")
+    records = [json.loads(p.read_text()) for p in paths]
+
+    def identity(record):
+        keys = ("mode", "cvs", "ml_atoms", "input_atom_count", "model", "precision",
+                "model_sha256", "topology_sha256", "packages", "implementation", "adapter")
+        result = {k: record.get(k) for k in keys}
+        result["engine"] = {k: v for k, v in record.get("engine", {}).items()
+                            if k not in ("device", "platform", "md_precision", "mlip_compile")}
+        return result
+
+    reference = identity(records[0])
+    for i, record in enumerate(records[1:], 1):
+        if identity(record) != reference:
+            raise RuntimeError(f"window {i} used a different model or library identity; cannot combine PMFs")
+    _atomic_write_json(target, {**records[0], "provenance_source": "all_production_windows",
+                               "source_window_count": n_windows})
 
 
 def _concat_recordings(out: Path, n_windows: int, label: str, topology: str, logger=print) -> dict:

@@ -5,7 +5,8 @@
 Free-energy sampling and unbiased molecular dynamics with **MM**, **ML**, or **ML/MM** Hamiltonians.
 `string` optimizes a path with swarms of trajectories; `umbrella` samples a fixed path. Both use
 umbrella sampling and MBAR to produce a PMF and candidate barrier structures. `ts` measures
-committors from unbiased trajectories.
+committors from unbiased trajectories. The [`committor` workflow guide](docs/sampling.md) explains
+configuration selection, a preview of the shooting budget, resuming a run, and interpreting the results.
 
 ## Physical modes
 
@@ -128,6 +129,11 @@ conda env create -f environment.yml     # (or environment-uma.yml)
 # in a clone, fescout is installed editable by the env; otherwise:
 pip install -e ".[md]"
 ```
+
+For a pip-based NVIDIA GPU environment, install OpenMM's CUDA platform explicitly, for example
+`pip install "openmm[cuda12]>=8.6.1"`. The plain OpenMM wheel provides OpenCL, CPU and Reference;
+the CUDA platform is an optional upstream package. Choose a CUDA version supported by your driver
+and verify it with `python -m openmm.testInstallation`.
 
 ## Usage
 
