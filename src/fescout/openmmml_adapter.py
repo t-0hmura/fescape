@@ -185,11 +185,45 @@ def _potential(impl):
     return potential
 
 
+def _configure_link_mode(result, topology, links, link_mode):
+    """Keep upstream mechanics; optionally replace only its appended cap sites."""
+    import openmm
+    from ._vendor.openmmml.utilities import COVALENT_RADII
+
+    system = result["system"]
+    mapping = result["oldToNew"]
+    caps = sorted(set(range(system.getNumParticles()))-set(mapping))
+    if len(caps) != len(links):
+        raise ValueError("Upstream cap count does not match the ML/MM boundary bonds")
+    atoms = list(topology.atoms())
+    metadata = []
+    for cap, (ml, mm) in zip(caps, links):
+        site = system.getVirtualSite(cap)
+        mapped_ml, mapped_mm = mapping[ml], mapping[mm]
+        if (not isinstance(site, openmm.LocalCoordinatesSite)
+                or site.getNumParticles() != 2
+                or site.getParticle(0) != mapped_ml or site.getParticle(1) != mapped_mm):
+            raise ValueError("Upstream cap layout no longer matches the pinned two-parent link model")
+        record = dict(cap=cap, ml=ml, mm=mm, system_ml=mapped_ml, system_mm=mapped_mm)
+        if link_mode == "scaled":
+            ml_element, mm_element = atoms[ml].element, atoms[mm].element
+            if ml_element is None or mm_element is None:
+                raise ValueError("Scaled link atoms require elements on both boundary parents")
+            r_ml = COVALENT_RADII[ml_element.atomic_number]
+            r_mm = COVALENT_RADII[mm_element.atomic_number]
+            scale = float((r_ml+COVALENT_RADII[1])/(r_ml+r_mm))
+            system.setVirtualSite(cap, openmm.TwoParticleAverageSite(
+                mapped_ml, mapped_mm, 1-scale, scale))
+            record["scale"] = scale
+        metadata.append(record)
+    return metadata
+
+
 def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator,
                         charge=0, spin=1, *, ml_long_range=False, force_group=0,
                         implementation="auto", coordinate_transform: Callable | None = None,
-                        link_atom_distances=None) -> dict:
-    """Construct upstream mechanical ML/MM, with fixed-distance link-H sites.
+                        link_atom_distances=None, link_mode="fixed") -> dict:
+    """Construct upstream mechanical ML/MM with fixed or scaled link-H sites.
 
     ``spin`` is the spin multiplicity.  ``ml_long_range=False`` evaluates an
     isolated ASE model and retains MM electrostatics between ML periodic images.
@@ -203,6 +237,14 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
     computes its LocalCoordinatesSite positions.  Input objects are not mutated.
     Periodic isolated ML models use FEScout's selected-component coimaging rule
     by default, with each cap attached to its ML parent in the imaging graph.
+
+    ``link_mode='fixed'`` retains upstream's fixed-distance LocalCoordinatesSite.
+    ``'scaled'`` replaces just those sites with TwoParticleAverageSite and
+    ``r_H = (1-g)*r_ML + g*r_MM``, using constant
+    ``g = (covalent_radius_ML + covalent_radius_H)/(covalent_radius_ML + covalent_radius_MM)``
+    from the pinned upstream radius table. Fixed ``link_atom_distances`` overrides
+    are accepted only with ``link_mode='fixed'``. OpenMM propagates cap forces to
+    both real parents for either virtual-site definition.
     """
     import openmm
     from ._vendor.openmmml.mechanicalembedding import MechanicalEmbedding
@@ -210,6 +252,10 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
 
     if implementation not in ("auto", "native", "backport"):
         raise ValueError("implementation must be auto, native, or backport")
+    if link_mode not in ("fixed", "scaled"):
+        raise ValueError("link_mode must be fixed or scaled")
+    if link_mode == "scaled" and link_atom_distances is not None:
+        raise ValueError("link_atom_distances is a fixed-distance override and requires link_mode='fixed'")
     if not isinstance(ml_long_range, bool):
         raise ValueError("ml_long_range must be a boolean")
     if not 0 <= force_group <= 31:
@@ -251,13 +297,17 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
             a, b, _ = system.getConstraintParameters(index)
             if a in mapped_ml and b in mapped_ml:
                 system.removeConstraint(index)
+    link_metadata = _configure_link_mode(result, topology, links, link_mode)
     result["implementation"] = "openmmml-native" if use_native else "openmmml-backport"
     result["provenance"] = dict(
         upstream_reference_sha=UPSTREAM_SHA,
         source_sha256=_source_hashes(use_native),
         openmm_version=openmm.version.version,
-        openmmml_version=_version("openmm-ml"),
-        embedding="mechanical", cap_model="fixed-distance LocalCoordinatesSite",
+        openmmml_version=_version("openmmml"),
+        embedding="mechanical", link_mode=link_mode,
+        cap_model=("fixed-distance LocalCoordinatesSite" if link_mode == "fixed"
+                   else "scaled TwoParticleAverageSite"),
+        link_atoms=link_metadata, link_radius_reference_sha=UPSTREAM_SHA,
         ml_long_range=ml_long_range, ml_pbc=ml_pbc,
         mm_ml_image_electrostatics="subtracted" if ml_pbc else "retained",
         coordinate_transform=coordinate_transform is not None,
@@ -294,6 +344,6 @@ def create_ml_system(topology, calculator, charge=0, spin=1, *,
         system=system, topology=topology, oldToNew=list(range(topology.getNumAtoms())),
         implementation="openmmml-createSystem",
         provenance=dict(openmm_version=openmm.version.version,
-                        openmmml_version=_version("openmm-ml"), ml_pbc=periodic,
+                        openmmml_version=_version("openmmml"), ml_pbc=periodic,
                         ase_bridge="fescout per-instance ASE adapter"),
     )

@@ -46,6 +46,28 @@ ML--ML and cap--parent connectivity. The periodic long-range path leaves ASE
 coordinates periodic. Molecular boundary parents must be made whole by the caller
 before OpenMM computes native link-site coordinates.
 
+## Fixed and scaled link atoms
+
+`link_mode="fixed"` retains the upstream `LocalCoordinatesSite` unchanged.
+`link_mode="scaled"` constructs the same mechanical system, then replaces only
+its appended link sites with `TwoParticleAverageSite(ML, MM, 1-g, g)`, where
+`g = (radius_ML + radius_H)/(radius_ML + radius_MM)`. The radius table is the
+pinned upstream `COVALENT_RADII`; C=75 pm and H=32 pm give C--C g=107/150
+(approximately 0.7133333333333334). Each actual g and its boundary/cap indices
+are recorded in the returned provenance. g is independent of coordinates.
+
+Both installed-native and bundled-backport construction use this same local
+post-construction override. Bonded terms, electrostatic exclusions, atom mapping,
+particle masses and cap topology remain those of upstream mechanical embedding.
+OpenMM distributes the link force to its real parents for the selected virtual
+site definition. Fixed-distance overrides are rejected with scaled mode because
+the requested length does not uniquely define the constant scale convention.
+
+The post-construction override is a FEScout extension, not a claim that current
+upstream exposes scaled links. No installed module or registry is modified.
+The original vendored modules are unchanged by this option. A future upstream
+API must be reviewed explicitly before replacing this bounded adapter.
+
 Native selection tests for the public embedding/returnInfo API, the required
 PythonForce subset API and the pinned upstream's OpenMM >=8.6.1 minimum. Systems
 with MM-only elementless sites or periodic long-range subtraction plus link
@@ -57,8 +79,9 @@ reports version 1.7. The reference SHA is a source baseline, not a claim that an
 arbitrary installed native module has that revision.
 
 The Reference tests compare independent electrostatic systems and analytic
-fixed-distance cap force projections, include a finite-difference force check,
-and check native/backport parity when a native-capable installation is present.
+fixed-distance and scaled cap force projections, include finite-difference force
+checks, confirm the different responses to stretching a boundary bond, and check
+native/backport and periodic-image parity for both modes when supported.
 These checks do not establish production MLIP accuracy or MD stability.
 
 ## Upstream license and ASE source attribution

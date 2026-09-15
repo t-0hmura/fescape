@@ -88,15 +88,21 @@ def evaluate(system, positions):
     return result
 
 
-def cap_oracle(positions, links, distance):
+def cap_oracle(positions, links, distance, link_mode="fixed"):
     model_positions = list(positions[:2])
     projections = []
     for a, b in links:
         delta = positions[b]-positions[a]
         length = np.linalg.norm(delta)
         direction = delta/length
-        model_positions.append(positions[a]+distance*direction)
-        projections.append(distance/length*(np.eye(3)-np.outer(direction, direction)))
+        if link_mode == "scaled":
+            # Independent transcription of upstream's C=75 pm, H=32 pm table.
+            scale = 107/150
+            model_positions.append(positions[a]+scale*delta)
+            projections.append(scale*np.eye(3))
+        else:
+            model_positions.append(positions[a]+distance*direction)
+            projections.append(distance/length*(np.eye(3)-np.outer(direction, direction)))
     model_positions = np.array(model_positions)
     weights = np.array([1, 2, 3])
     energy = 0.5*17*np.sum(weights*model_positions**2)
@@ -112,7 +118,8 @@ def cap_oracle(positions, links, distance):
 
 @pytest.mark.parametrize("num_links", [0, 1, 2])
 @pytest.mark.parametrize("ml_long_range", [False, True])
-def test_backport_matches_independent_pme_and_cap_oracle(num_links, ml_long_range):
+@pytest.mark.parametrize("link_mode", ["fixed", "scaled"])
+def test_backport_matches_independent_pme_and_cap_oracle(num_links, ml_long_range, link_mode):
     topology, system, positions, links, charges = fixture_system(num_links)
     full_energy, full_forces, _ = evaluate(system, positions)
     # Short-range ML replaces direct-space pair electrostatics; long-range ML
@@ -121,12 +128,12 @@ def test_backport_matches_independent_pme_and_cap_oracle(num_links, ml_long_rang
     subset = electrostatics(charges[:2], ml_long_range)
     subset_energy, subset_forces, _ = evaluate(subset, positions[:2])
     distance = 0.11
-    model_energy, model_forces, model_positions = cap_oracle(positions, links, distance)
+    model_energy, model_forces, model_positions = cap_oracle(positions, links, distance, link_mode)
     original = mm.XmlSerializer.serialize(system)
     result = create_mixed_system(
         topology, system, iter([0, 1]), QuadraticCalculator(), spin=1+num_links % 2,
-        ml_long_range=ml_long_range, force_group=3, implementation="backport",
-        link_atom_distances=[(a, b, distance) for a, b in links])
+        ml_long_range=ml_long_range, force_group=3, implementation="backport", link_mode=link_mode,
+        link_atom_distances=[(a, b, distance) for a, b in links] if link_mode == "fixed" else None)
     assert mm.XmlSerializer.serialize(system) == original
     assert topology.getNumAtoms() == 4
     assert result["oldToNew"] == [0, 1, 2, 3]
@@ -141,22 +148,29 @@ def test_backport_matches_independent_pme_and_cap_oracle(num_links, ml_long_rang
     assert result["provenance"]["ml_pbc"] is ml_long_range
     assert result["provenance"]["mm_ml_image_electrostatics"] == (
         "subtracted" if ml_long_range else "retained")
+    assert result["provenance"]["link_mode"] == link_mode
     for index in range(4, 4+num_links):
-        assert isinstance(mixed.getVirtualSite(index), mm.LocalCoordinatesSite)
+        site_class = mm.LocalCoordinatesSite if link_mode == "fixed" else mm.TwoParticleAverageSite
+        assert isinstance(mixed.getVirtualSite(index), site_class)
+    if link_mode == "scaled":
+        for record in result["provenance"]["link_atoms"]:
+            assert record["scale"] == pytest.approx(107/150)
     if ml_long_range:
         subtract = next(f for f in mixed.getForces() if isinstance(f, mm.CustomCVForce))
         assert subtract.getCollectiveVariable(0).getNumParticles() == 4+num_links
 
 
-def test_fixed_distance_cap_force_matches_finite_difference():
+@pytest.mark.parametrize("link_mode", ["fixed", "scaled"])
+def test_cap_force_matches_finite_difference(link_mode):
     topology, system, positions, links, _ = fixture_system(1, periodic=False)
     result = create_mixed_system(topology, system, [0, 1], QuadraticCalculator(),
-                                 spin=2, implementation="backport", force_group=3)
+                                 spin=2, implementation="backport", force_group=3, link_mode=link_mode)
     mixed = result["system"]
     padded = np.vstack([positions, np.zeros((1, 3))])
     _, forces, final = evaluate(mixed, padded)
-    # Upstream covalent radii give 77+32 pm, independent of the MM bond length.
-    assert np.linalg.norm(final[4]-final[0]) == pytest.approx(0.109, abs=1e-12)
+    # Upstream covalent radii give C=75 pm, H=32 pm.
+    expected = 0.107 if link_mode == "fixed" else (107/150)*np.linalg.norm(final[2]-final[0])
+    assert np.linalg.norm(final[4]-final[0]) == pytest.approx(expected, abs=1e-12)
     step = 1e-5
     for particle, axis in ((0, 0), (0, 1), (2, 1), (2, 2)):
         plus, minus = padded.copy(), padded.copy()
@@ -168,13 +182,15 @@ def test_fixed_distance_cap_force_matches_finite_difference():
 
 
 @pytest.mark.parametrize("skew", [False, True])
-def test_default_isolated_coimage_is_invariant_to_component_lattice_translations(skew):
+@pytest.mark.parametrize("link_mode", ["fixed", "scaled"])
+def test_default_isolated_coimage_is_invariant_to_component_lattice_translations(skew, link_mode):
     topology, system, positions, _, _ = fixture_system(2, True)
     box = np.array([[2.5, 0, 0], [0.3 if skew else 0, 2.4, 0],
                     [0.1 if skew else 0, 0.2 if skew else 0, 2.3]])
     system.setDefaultPeriodicBoxVectors(*(mm.Vec3(*row) for row in box))
     topology.setPeriodicBoxVectors(system.getDefaultPeriodicBoxVectors())
-    result = create_mixed_system(topology, system, [0, 1], PairCalculator(), implementation="backport")
+    result = create_mixed_system(topology, system, [0, 1], PairCalculator(),
+                                 implementation="backport", link_mode=link_mode)
     assert result["provenance"]["ml_pbc"] is False
     assert result["provenance"]["image_convention"].startswith("selected-component")
     original_positions = positions.copy()
@@ -187,6 +203,41 @@ def test_default_isolated_coimage_is_invariant_to_component_lattice_translations
     assert translated[0] == pytest.approx(original[0], abs=1e-6)
     np.testing.assert_allclose(translated[1][:4], original[1][:4], atol=1e-5)
     np.testing.assert_array_equal(positions, original_positions)
+
+
+def test_fixed_and_scaled_caps_respond_differently_to_boundary_stretch():
+    topology, system, positions, _, _ = fixture_system(1, False)
+    # Set the C--C parent length to the covalent-radius sum: both modes coincide
+    # here. Stretching the same physical boundary separates their definitions.
+    positions[2] = positions[0]+np.array([0.15, 0, 0])
+    stretched = positions.copy()
+    stretched[2] = positions[0]+np.array([0.24, 0, 0])
+    systems = {mode: create_mixed_system(topology, system, [0, 1], PairCalculator(), spin=2,
+                                        implementation="backport", link_mode=mode)["system"]
+               for mode in ("fixed", "scaled")}
+    for mode, mixed in systems.items():
+        reference = evaluate(mixed, np.vstack([positions, np.zeros((1, 3))]))[2]
+        changed = evaluate(mixed, np.vstack([stretched, np.zeros((1, 3))]))[2]
+        assert np.linalg.norm(reference[4]-reference[0]) == pytest.approx(0.107)
+        expected = 0.107 if mode == "fixed" else 0.24*107/150
+        assert np.linalg.norm(changed[4]-changed[0]) == pytest.approx(expected)
+
+
+def test_scaled_links_reject_fixed_distance_override_and_invalid_mode():
+    topology, system, _, _, _ = fixture_system(1, False)
+    with pytest.raises(ValueError, match="fixed-distance override"):
+        create_mixed_system(topology, system, [0, 1], PairCalculator(), spin=2,
+                            link_mode="scaled", link_atom_distances=[(0, 2, 0.11)])
+    with pytest.raises(ValueError, match="link_mode must be"):
+        create_mixed_system(topology, system, [0, 1], PairCalculator(), spin=2, link_mode="unknown")
+
+
+def test_scaled_links_require_mm_parent_element():
+    topology, system, _, _, _ = fixture_system(1, False)
+    list(topology.atoms())[2].element = None
+    with pytest.raises(ValueError, match="both boundary parents"):
+        create_mixed_system(topology, system, [0, 1], PairCalculator(), spin=2,
+                            link_mode="scaled", implementation="backport")
 
 
 def test_backport_keeps_boundary_bond_and_removes_upstream_capped_angles():
@@ -240,12 +291,14 @@ def test_mm_virtual_site_is_retained_but_not_sent_to_ase():
 
 
 @pytest.mark.parametrize("periodic", [False, True])
-def test_native_and_backport_energy_force_and_mapping_parity(periodic):
+@pytest.mark.parametrize("link_mode", ["fixed", "scaled"])
+def test_native_and_backport_energy_force_and_mapping_parity(periodic, link_mode):
     topology, system, positions, links, _ = fixture_system(2, periodic)
     reasons = _native_reasons(topology, system, links, False)
     if reasons:
         pytest.skip("Native OpenMM-ML unavailable: " + "; ".join(reasons))
-    results = [create_mixed_system(topology, system, [0, 1], QuadraticCalculator(), implementation=route)
+    results = [create_mixed_system(topology, system, [0, 1], QuadraticCalculator(),
+                                  implementation=route, link_mode=link_mode)
                for route in ("native", "backport")]
     evaluations = [evaluate(result["system"], np.vstack([positions, np.zeros((2, 3))])) for result in results]
     assert results[0]["implementation"] == "openmmml-native"
