@@ -166,3 +166,91 @@ def test_reject_virtual_sites_raises_on_extra_point():
     with pytest.raises(ValueError, match="virtual-site"):
         _reject_virtual_sites(_MockParm(withvs, []), [0, 1, 2])
 
+
+def _periodic_selection_structure(positions, box):
+    pmd = pytest.importorskip("parmed")
+    s = pmd.Structure()
+    for name, residue, number in [("C1", "LIG", 1), ("CA", "ALA", 2),
+                                   ("CB", "ALA", 2), ("CA", "GLY", 3)]:
+        s.add_atom(pmd.Atom(name=name, atomic_number=6), residue, number)
+    s.coordinates = positions
+    if box is not None:
+        s.box_vectors = box * pmd.unit.angstrom
+    return s
+
+
+def test_within_uses_periodic_distance_and_keeps_whole_residues():
+    import numpy as np
+    from fescout.cvsetup import _within_atoms
+
+    box = np.eye(3) * 10
+    positions = np.array([[0.1, 0, 0], [9.7, 0, 0], [8.7, 0, 0], [5, 0, 0]], dtype=float)
+    structure = _periodic_selection_structure(positions, box)
+    assert _within_atoms(structure, [0], 0.5) == [0, 1, 2]
+    structure.coordinates = positions + np.array([[1, -1, 0], [-2, 0, 1], [-2, 0, 1], [0, 2, 1]]) @ box
+    assert _within_atoms(structure, [0], 0.5) == [0, 1, 2]
+    structure.coordinates = positions
+    structure.box = None
+    assert _within_atoms(structure, [0], 0.5) == [0]
+
+
+def test_within_skew_cell_uses_cartesian_mic_after_fractional_search():
+    import numpy as np
+    from fescout.cvsetup import _within_atoms
+
+    box = np.array([[10.0, 0, 0], [4.0, 8.0, 0], [2.0, 1.0, 9.0]])
+    positions = np.array([[0, 0, 0], [0.49, 0.49, 0], [0.49, 0.49, 0.49],
+                          [0.49, 0.49, 0.49]]) @ box
+    structure = _periodic_selection_structure(positions, box)
+    # The nearest image is 4.98 A, although fractional rounding gives 7.90 A.
+    assert _within_atoms(structure, [0], 5.0) == [0, 1, 2]
+    structure.box = None
+    assert _within_atoms(structure, [0], 5.0) == [0]
+
+
+def test_endpoint_selection_uses_each_box_and_retains_sorted_union(monkeypatch, tmp_path):
+    import numpy as np
+    import fescout.cvsetup as C
+    from fescout.config import _resolve_ml_region_union
+
+    pmd = pytest.importorskip("parmed")
+    reactant, product = tmp_path / "R.rst7", tmp_path / "P.rst7"
+    reactant.touch()
+    product.touch()
+    positions = np.array([[0.1, 0, 0], [9.7, 0, 0], [8.7, 0, 0], [11.8, 0, 0]])
+    structures = {str(reactant): _periodic_selection_structure(positions, np.eye(3) * 10),
+                  str(product): _periodic_selection_structure(positions, np.eye(3) * 12)}
+    from types import SimpleNamespace
+    loader = SimpleNamespace(load_file=lambda topology, xyz: structures[xyz], unit=pmd.unit)
+    monkeypatch.setattr(C, "_parmed", lambda: loader)
+    config = {"topology": "same.prmtop", "reactant": str(reactant), "product": str(product),
+              "ml_region": {"within": 0.5, "of": [0]}}
+    assert C.resolve_ml_atoms(config["ml_region"], config["topology"], str(reactant)) == [0, 1, 2]
+    assert C.resolve_ml_atoms(config["ml_region"], config["topology"], str(product)) == [0, 3]
+    with pytest.warns(UserWarning, match="union"):
+        assert _resolve_ml_region_union(config) == [0, 1, 2, 3]
+
+
+def test_read_state_preserves_skew_cell_and_positions_wrapper(monkeypatch):
+    import numpy as np
+    import fescout.cvsetup as C
+    from types import SimpleNamespace
+
+    pmd = pytest.importorskip("parmed")
+    box = np.array([[10.0, 0, 0], [4.0, 8.0, 0], [2.0, 1.0, 9.0]])
+    positions = np.arange(12, dtype=float).reshape(4, 3)
+    structure = _periodic_selection_structure(positions, box)
+    calls = []
+
+    def load_file(topology, xyz):
+        calls.append((topology, xyz))
+        return structure
+
+    monkeypatch.setattr(C, "_parmed", lambda: SimpleNamespace(load_file=load_file, unit=pmd.unit))
+    got_pos, got_box = C.read_state_ang("state.rst7", "system.parm7")
+    np.testing.assert_array_equal(got_pos, positions)
+    np.testing.assert_allclose(got_box, box, atol=1e-12)
+    np.testing.assert_array_equal(C.read_positions_ang("state.rst7", "system.parm7"), positions)
+    assert calls == [("system.parm7", "state.rst7"), ("system.parm7", "state.rst7")]
+    structure.box = None
+    assert C.read_state_ang("state.rst7", "system.parm7")[1] is None

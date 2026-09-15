@@ -23,6 +23,7 @@ from typing import List
 import numpy as np
 
 from .cv import CollectiveVariable, CVSet
+from .geometry import minimum_image
 
 
 def build_cvset(specs: List[dict]) -> CVSet:
@@ -150,17 +151,35 @@ def _within_atoms(parm, center_idx, radius: float) -> List[int]:
     distance 0, are always included). Solvent-water residues swept in by the radius are NOT added: an MLIP
     cannot represent a water virtual site (OPC EPW), so the ML model cannot replace all interactions assigned
     to that region. Bulk pocket waters belong in the periodic MM residual; a specific catalytic water must be named
-    explicitly (index list / resname), not swept in by radius."""
+    explicitly (index list / resname), not swept in by radius. When the endpoint
+    contains a box, distances use its spatial minimum images, including skew cells."""
     from scipy.spatial import cKDTree
     from .resdata import WATER
     if parm.coordinates is None:
         raise ValueError("ml_region {within} needs coordinates.")
+    if not np.isfinite(radius) or radius < 0:
+        raise ValueError("ml_region {within} radius must be finite and nonnegative")
     xyz = np.asarray(parm.coordinates, float)
-    center = xyz[list(center_idx)]
-    tree = cKDTree(xyz)
+    center_idx = [int(i) for i in center_idx]
+    center = xyz[center_idx]
     near = set()
-    for hit in tree.query_ball_point(center, radius):
-        near.update(int(i) for i in hit)
+    box = _box_vectors_ang(parm)
+    if box is None:
+        tree = cKDTree(xyz)
+        for hit in tree.query_ball_point(center, radius):
+            near.update(int(i) for i in hit)
+    else:
+        # A periodic fractional KD tree supplies a conservative candidate set:
+        # |fractional displacement| <= |Cartesian displacement| / sigma_min(cell).
+        # Its metric is only a search bound; ASE supplies the actual skew-cell MIC.
+        minimum_image(np.empty((0, 3)), box)  # validate before inversion
+        fractional = (xyz @ np.linalg.inv(box)) % 1.0
+        tree = cKDTree(fractional, boxsize=1.0)
+        bound = np.nextafter(radius / np.linalg.svd(box, compute_uv=False).min(), np.inf)
+        for atom_index, hits in zip(center_idx, tree.query_ball_point(fractional[center_idx], bound)):
+            hits = np.asarray(hits, dtype=int)
+            delta = minimum_image(xyz[hits] - xyz[int(atom_index)], box)
+            near.update(int(i) for i in hits[np.linalg.norm(delta, axis=-1) <= radius])
     sel_res = {parm.atoms[i].residue.idx for i in near}
     water_res = {ri for ri in sel_res if parm.residues[ri].name.upper() in WATER}
     if water_res:
@@ -258,12 +277,29 @@ def _carbon_frontier_gate(parm, ml_atoms) -> None:
             )
 
 
-def read_positions_ang(coord_path: str, topology: str) -> np.ndarray:
-    """Return coordinates (N,3) in Angstrom via parmed (handles rst7/inpcrd/pdb/ncrst)."""
+def _box_vectors_ang(parm) -> np.ndarray | None:
+    """Read a ParmEd structure's current cell as three row vectors in Angstrom."""
+    vectors = getattr(parm, "box_vectors", None)
+    if vectors is None:
+        return None
+    return np.asarray(vectors.value_in_unit(_parmed().unit.angstrom), dtype=float)
+
+
+def read_state_ang(coord_path: str, topology: str) -> tuple[np.ndarray, np.ndarray | None]:
+    """Return coordinates and their box in Angstrom via ParmEd (rst7/inpcrd/pdb/ncrst).
+
+    Cell vectors are rows. ParmEd gives a coordinate-file box precedence over
+    topology box metadata; ``None`` means the loaded structure has neither.
+    """
     parm = _parmed().load_file(topology, xyz=coord_path)
     if parm.coordinates is None:
         raise ValueError(f"no coordinates read from {coord_path}")
-    return np.asarray(parm.coordinates, float)
+    return np.asarray(parm.coordinates, float), _box_vectors_ang(parm)
+
+
+def read_positions_ang(coord_path: str, topology: str) -> np.ndarray:
+    """Return coordinates (N,3) in Angstrom; use read_state_ang when a cell is needed."""
+    return read_state_ang(coord_path, topology)[0]
 
 
 def formal_region_charge(parm, ml_atoms, ligand_charges=None) -> int:

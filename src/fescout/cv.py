@@ -1,6 +1,6 @@
 """Collective variables.
 
-Pure-numpy value computation (no OpenMM/torch dependency) so the CV/string/FES math is testable
+CPU value computation (no OpenMM/torch dependency) so the CV/string/FES math is testable
 standalone. OpenMM restraint *forces* for these CVs are built in ``engines/openmm_nnpmm.py`` from the
 CV ``kind`` + ``atoms`` metadata (which knows OpenMM units); this module stays unit-simple:
 
@@ -8,6 +8,8 @@ CV ``kind`` + ``atoms`` metadata (which knows OpenMM units); this module stays u
 
 A CV accepts either a single frame ``(N, 3)`` or a stack of frames ``(T, N, 3)`` and returns a scalar
 or a ``(T,)`` array respectively. This vectorization is used for swarm drifts and path-CV projection.
+An optional row-vector ``box_ang`` cell enables spatial minimum-image geometry;
+this is independent of angular wrapping by ``CVSet.diff``.
 """
 from __future__ import annotations
 
@@ -16,6 +18,8 @@ from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from .geometry import minimum_image
+
 KINDS = ("distance", "distance_difference", "torsion", "coordination")
 
 
@@ -23,16 +27,16 @@ def _norm(v: np.ndarray) -> np.ndarray:
     return np.linalg.norm(v, axis=-1)
 
 
-def _pair_dist(pos: np.ndarray, i: int, j: int) -> np.ndarray:
+def _pair_dist(pos: np.ndarray, i: int, j: int, box_ang=None) -> np.ndarray:
     """|r_i - r_j| over the leading (frame) axes. pos: (...,N,3) -> (...)."""
-    return _norm(pos[..., i, :] - pos[..., j, :])
+    return _norm(minimum_image(pos[..., i, :] - pos[..., j, :], box_ang))
 
 
-def _dihedral(pos: np.ndarray, i: int, j: int, k: int, l: int) -> np.ndarray:
+def _dihedral(pos: np.ndarray, i: int, j: int, k: int, l: int, box_ang=None) -> np.ndarray:
     """Dihedral i-j-k-l in radians, in [-pi, pi], over leading frame axes."""
-    b0 = pos[..., i, :] - pos[..., j, :]
-    b1 = pos[..., k, :] - pos[..., j, :]
-    b2 = pos[..., l, :] - pos[..., k, :]
+    b0 = minimum_image(pos[..., i, :] - pos[..., j, :], box_ang)
+    b1 = minimum_image(pos[..., k, :] - pos[..., j, :], box_ang)
+    b2 = minimum_image(pos[..., l, :] - pos[..., k, :], box_ang)
     b1n = b1 / _norm(b1)[..., None]
     v = b0 - np.sum(b0 * b1n, axis=-1)[..., None] * b1n
     w = b2 - np.sum(b2 * b1n, axis=-1)[..., None] * b1n
@@ -73,21 +77,22 @@ class CollectiveVariable:
     def unit(self) -> str:
         return "rad" if self.kind == "torsion" else "Angstrom"
 
-    def value(self, pos: np.ndarray) -> np.ndarray:
+    def value(self, pos: np.ndarray, box_ang: np.ndarray | None = None) -> np.ndarray:
+        """Evaluate using a shared cell or one cell per frame; no cell means vacuum."""
         pos = np.asarray(pos, dtype=float)
         if self.kind == "distance":
             (i, j), = self.atoms
-            return _pair_dist(pos, i, j)
+            return _pair_dist(pos, i, j, box_ang)
         if self.kind == "distance_difference":
             (a, b), (c, d) = self.atoms
-            return _pair_dist(pos, a, b) - _pair_dist(pos, c, d)
+            return _pair_dist(pos, a, b, box_ang) - _pair_dist(pos, c, d, box_ang)
         if self.kind == "torsion":
             (i, j, k, l), = self.atoms
-            return _dihedral(pos, i, j, k, l)
+            return _dihedral(pos, i, j, k, l, box_ang)
         if self.kind == "coordination":
             s = np.zeros(pos.shape[:-2]) if pos.ndim > 2 else 0.0
             for (i, j) in self.atoms:
-                r = _pair_dist(pos, i, j)
+                r = _pair_dist(pos, i, j, box_ang)
                 x = np.maximum(r / self.r0, 1e-9)
                 # rational switching function, with the standard l'Hopital-safe limit at x->1
                 num = 1.0 - x ** self.nn
@@ -119,9 +124,9 @@ class CVSet:
         """Per-CV period (np.inf for non-periodic) for wrap-aware distances/diffs."""
         return np.array([c.period if c.period is not None else np.inf for c in self.cvs])
 
-    def value(self, pos: np.ndarray) -> np.ndarray:
-        """pos (N,3) -> (nCV,) ; pos (T,N,3) -> (T,nCV)."""
-        cols = [c.value(pos) for c in self.cvs]
+    def value(self, pos: np.ndarray, box_ang: np.ndarray | None = None) -> np.ndarray:
+        """pos (N,3) -> (nCV,) ; pos (T,N,3) -> (T,nCV), with optional spatial PBC."""
+        cols = [c.value(pos, box_ang) for c in self.cvs]
         return np.stack(cols, axis=-1)
 
     def diff(self, z_a: np.ndarray, z_b: np.ndarray) -> np.ndarray:
