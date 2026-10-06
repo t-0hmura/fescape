@@ -381,7 +381,6 @@ def _collect_engine_provenance(out: Path, n_windows: int) -> None:
 def _concat_recordings(out: Path, n_windows: int, label: str, topology: str, logger=print) -> dict:
     """Concatenate per-window rec.nc / rec.npz (in window order) into <label>.nc / <label>.npz, matching
     what the serial TrajectoryRecorder writes, so TS extraction and committor selection work unchanged."""
-    from parmed.amber import NetCDFTraj
     from .fes import atomic_save_npz
 
     out = Path(out)
@@ -405,6 +404,7 @@ def _concat_recordings(out: Path, n_windows: int, label: str, topology: str, log
                         scalar[name].append(np.asarray(d[name]))
             if not rec_nc.exists():
                 continue
+            from parmed.amber import NetCDFTraj
             from netCDF4 import Dataset
             with Dataset(rec_nc, "r") as src:
                 coords = src.variables["coordinates"]
