@@ -26,7 +26,7 @@ SMWST_KW: Dict[str, Any] = {
 SWARM_KW: Dict[str, Any] = {
     "n_swarm": 20,           # trajectories launched per image per iteration
     "swarm_steps": 10,       # unbiased MD steps per swarm trajectory (~20 fs at 2 fs)
-    "equil_steps": 1000,     # restrained equilibration steps per image per iteration (~2 ps at 2 fs)
+    "equil_steps": 1000,     # restrained steps per starting configuration (~2 ps at 2 fs)
     "drift_clip": None,      # optional max |drift| per CV (Å/rad) to reject blown-up swarms; None = off
     "minimize_steps": 0,     # initial energy-minimize before the chained string equilibration; 0 => engine default
     # Window/string seeds must not be created by minimizing directly at a barrier top: the 0 K optimizer

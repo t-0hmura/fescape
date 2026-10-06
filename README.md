@@ -217,6 +217,7 @@ functional check, not a publishable ΔG‡.
 | `md.restraints` | optional distance restraints during MM prep — `[{atoms: [i,j], k, r0?}]`; `r0` defaults to each endpoint's own input distance |
 | `engine` | `mlip` (`mace`\|`uma`\|`orb`\|`mm`), `method` (`oniom`\|`qmmm`), `embedding` (`mechanical`), `ml_model`, `charge`/`spin` (ML-region total), `precision`, `mlip_compile`, `md_precision`, `platform`, `temperature_K` — see **Backends** below |
 | `swarm.initialize_method` | seed preparation; default `steered_md`, while `minimize` is an explicit alternative |
+| `swarm.equil_steps` / `n_swarm` | restrained equilibration per starting configuration and trajectories per image; each trajectory equilibrates its own configuration before release, totaling `(n_swarm + 1) * equil_steps` restrained steps per image per iteration |
 | `swarm.steer_steps` / `steer_stages` | finite-temperature target ramp before exact-center seed equilibration |
 | `swarm.seed_check_stride` / `seed_max_spacing_fraction` | achieved-CV measurement cadence and maximum error as a fraction of local window spacing |
 | `fes.window_force` | production umbrella force constant; calibrated separately from seed preparation |

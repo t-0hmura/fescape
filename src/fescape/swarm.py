@@ -38,14 +38,18 @@ def run_swarm(engine: MDEngine, cvset: CVSet, center: np.ndarray, k,
         engine.run(equil_steps)
     equil_state = engine.save_state()
 
-    # 2. swarm: release restraints, launch n_swarm short unbiased trajectories
+    # Average restrained configurations as well as trajectory noise. Reusing one snapshot leaves
+    # its configurational fluctuation in every trajectory, regardless of the swarm size.
     engine.clear_restraints()
     starts, ends = [], []
     n_rej = 0
     for j in range(n_swarm):
         engine.load_state(equil_state)
-        engine.clear_restraints()
+        engine.set_restraints(center, k)
         engine.thermalize(base_seed + 1 + j)
+        if equil_steps > 0:
+            engine.run(equil_steps)
+        engine.clear_restraints()
         z0 = engine.cv()
         engine.run(swarm_steps)
         z1 = engine.cv()
