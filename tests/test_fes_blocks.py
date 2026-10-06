@@ -2,8 +2,8 @@
 import numpy as np
 import pytest
 
-from fescout import fes
-from fescout.cv import CollectiveVariable, CVSet
+from fescape import fes
+from fescape.cv import CollectiveVariable, CVSet
 
 
 def _inputs(n_blocks=3, n_bins=5, lengths=(9, 11)):
@@ -121,7 +121,7 @@ def test_failed_estimates_and_failed_support_remain_visible_in_their_original_bl
     assert "neighbor overlap" in result["block_failure_messages"][3]
     assert result["block_reference_available"] is False
     # Failure messages must persist alongside numeric arrays through the actual FES artifact writer.
-    from fescout.analysis import save_results
+    from fescape.analysis import save_results
     save_results(tmp_path, centers, result)
     with np.load(tmp_path / "fes.npz", allow_pickle=False) as saved:
         np.testing.assert_array_equal(saved["block_valid"], result["block_valid"])
@@ -141,7 +141,7 @@ def test_shorter_blocks_do_not_lower_effective_sample_acceptance_threshold(monke
 
 
 def test_declared_multistep_segments_are_passed_to_every_block_acceptance_check(monkeypatch):
-    from fescout import fe_core
+    from fescape import fe_core
 
     samples, centers, k, cvset, cfg = _inputs(n_blocks=2, n_bins=9)
     samples.append(samples[0].copy())

@@ -5,7 +5,7 @@ import hashlib
 import numpy as np
 import pytest
 
-from fescout import parallel as par
+from fescape import parallel as par
 
 
 def _prepared(out, n_windows=4, n_cv=1):
@@ -36,7 +36,7 @@ def _prepared(out, n_windows=4, n_cv=1):
 
 
 def _window_payload(out, cfg, prep, images, i, samples=None):
-    from fescout.fes import atomic_save_npz, window_force_for
+    from fescape.fes import atomic_save_npz, window_force_for
     w = out / "_windows" / f"window_{i:04d}"; w.mkdir(parents=True)
     arr = np.full((10, 1), float(i)) if samples is None else np.asarray(samples, float)
     force = window_force_for(cfg["fes"], i, int(prep["n_cv"]))
@@ -69,11 +69,11 @@ def test_resolve_workers_clamps_to_windows_and_gpus():
 
 
 def test_array_worker_requires_one_scheduler_gpu_and_pins_logical_zero(monkeypatch):
-    from fescout._window import _configure_array_gpu
+    from fescape._window import _configure_array_gpu
     cfg = {"fes": {"max_workers": 1, "gpu_ids": None}}
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "7")
     assert _configure_array_gpu(cfg) == "7"
-    assert __import__("os").environ["FESCOUT_OPENMM_DEVICE_INDEX"] == "0"
+    assert __import__("os").environ["FESCAPE_OPENMM_DEVICE_INDEX"] == "0"
     assert _configure_array_gpu({"fes": {"max_workers": 1, "gpu_ids": [0]}}) == "7"
     with pytest.raises(RuntimeError, match="gpu_ids omitted or \\[0\\]"):
         _configure_array_gpu({"fes": {"max_workers": 1, "gpu_ids": []}})
@@ -93,7 +93,7 @@ def test_array_worker_requires_one_scheduler_gpu_and_pins_logical_zero(monkeypat
 
 
 def test_window_retry_invalidates_old_marker_before_gpu_work(tmp_path):
-    from fescout._window import _begin_window_attempt
+    from fescape._window import _begin_window_attempt
 
     old = tmp_path / "_windows/window_0003/done.json"
     old.parent.mkdir(parents=True)
@@ -193,10 +193,10 @@ def test_collection_rejects_wrong_recorded_force_even_with_current_fingerprint(t
 
 def test_serial_and_window_entrypoint_use_identical_forces_samples_and_metadata(monkeypatch, tmp_path):
     import json
-    from fescout import _window, fes
-    from fescout.cvsetup import build_cvset
-    from fescout.engines.mock import MockEngine
-    from fescout.string import String
+    from fescape import _window, fes
+    from fescape.cvsetup import build_cvset
+    from fescape.engines.mock import MockEngine
+    from fescape.string import String
 
     out = tmp_path / "d_umbrella"
     cfg, prep, images = _prepared(out, n_windows=3, n_cv=2)
@@ -238,8 +238,8 @@ def test_serial_and_window_entrypoint_use_identical_forces_samples_and_metadata(
         def provenance(self):
             return {"mode": "analytic", "model": "zero physical potential"}
 
-    monkeypatch.setattr("fescout.config.load_config", lambda path: cfg)
-    monkeypatch.setattr("fescout.engines.openmm_nnpmm.OpenMMEngine", WorkerEngine)
+    monkeypatch.setattr("fescape.config.load_config", lambda path: cfg)
+    monkeypatch.setattr("fescape.engines.openmm_nnpmm.OpenMMEngine", WorkerEngine)
     serial_dir = tmp_path / "serial_windows"
     serial = fes.run_umbrella(WorkerEngine(cvset), cvset, String(images), cfg["fes"]["window_force"],
                               cfg["fes"], init_states=states, window_dir=str(serial_dir),

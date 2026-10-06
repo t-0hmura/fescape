@@ -7,7 +7,7 @@ import textwrap
 
 import pytest
 
-from fescout.backends import (
+from fescape.backends import (
     DEFAULT_MODEL,
     DEFAULT_PRECISION,
     build_ase_calculator,
@@ -37,7 +37,7 @@ def test_resolve_mlip_rejects_unknown():
 # --- resolve_precision (per-backend 'auto' mirrors pdb2reaction) --------------------------------
 
 def test_precision_auto_defaults_to_fp32_for_md():
-    # fescout runs pure MD (no Hessian), so every backend defaults to fp32 (~1.6-2.3x faster, negligible
+    # fescape runs pure MD (no Hessian), so every backend defaults to fp32 (~1.6-2.3x faster, negligible
     # force error) — unlike pdb2reaction, which defaults MACE/ORB to fp64 for its finite-difference Hessian.
     assert resolve_precision("uma", "auto") == "fp32"
     assert resolve_precision("orb", "auto") == "fp32"
@@ -56,7 +56,7 @@ def test_precision_rejects_garbage():
 
 
 def test_default_precision_is_fp32_for_md():
-    # fescout defaults every backend to fp32 for MD (no Hessian); fp64 stays available via engine.precision.
+    # fescape defaults every backend to fp32 for MD (no Hessian); fp64 stays available via engine.precision.
     assert DEFAULT_PRECISION == {"mace": "fp32", "uma": "fp32", "orb": "fp32"}
 
 
@@ -125,7 +125,7 @@ def test_validate_engine_accepts_good_and_rejects_bad():
     ("mace", "_build_mace"), ("uma", "_build_uma"), ("orb", "_build_orb"),
 ])
 def test_build_ase_calculator_propagates_mlip_compile(monkeypatch, mlip, builder_name):
-    import fescout.backends as backends
+    import fescape.backends as backends
     seen = {}
 
     def fake(*args):
@@ -143,7 +143,7 @@ def test_uma_settings_do_not_depend_on_upstream_named_preset(monkeypatch, compil
     """An upstream preset that enables compile must not override the user's explicit false."""
     import sys
     from types import ModuleType, SimpleNamespace
-    import fescout.backends as backends
+    import fescape.backends as backends
 
     seen = {}
 
@@ -183,7 +183,7 @@ def test_build_ase_calculator_mm_has_no_calc():
     ("mace-omol-0", None), ("medium-omat-0", None),
 ])
 def test_mace_off_size_or_none(spec, expect):
-    from fescout.backends import _mace_off_size_or_none
+    from fescape.backends import _mace_off_size_or_none
     assert _mace_off_size_or_none(spec) == expect
 
 
@@ -213,7 +213,7 @@ def _write(tmp_path, body):
 
 
 def test_config_backend_defaults(tmp_path):
-    from fescout.config import load_config
+    from fescape.config import load_config
     (tmp_path / "t.prmtop").write_text("")
     (tmp_path / "r.rst7").write_text("")
     (tmp_path / "p.rst7").write_text("")
@@ -235,7 +235,7 @@ def test_config_backend_defaults(tmp_path):
 
 
 def test_config_mm_only_needs_no_ml_region(tmp_path):
-    from fescout.config import load_config
+    from fescape.config import load_config
     (tmp_path / "t.prmtop").write_text("")
     (tmp_path / "r.rst7").write_text("")
     (tmp_path / "p.rst7").write_text("")
@@ -256,8 +256,8 @@ def test_mm_prep_fingerprint_tracks_resolved_md_precision(tmp_path):
     # md_precision: auto resolves to 'double' for ML/MM and 'mixed' for a pure mm run, so the MM-prep
     # restart fingerprint must differ between mlip: mace and mlip: mm even though the raw token is 'auto'
     # for both (otherwise a mace<->mm switch silently reuses endpoints prepared at the other precision).
-    from fescout.config import load_config
-    from fescout.pipeline import _expected_fp
+    from fescape.config import load_config
+    from fescape.pipeline import _expected_fp
     for f in ("t.prmtop", "r.rst7", "p.rst7"):
         (tmp_path / f).write_text("x")
 
@@ -278,8 +278,8 @@ def test_config_resolves_ml_region_spec(tmp_path, monkeypatch):
     # load_config must route ml_region through resolve_ml_atoms (list | {amber_mask} | {residues}) so every
     # stage gets a plain index list. Stub resolve_ml_atoms (the mask/residue forms need ParmEd) and check it
     # receives the raw spec + the resolved absolute topology path.
-    import fescout.cvsetup as cv
-    from fescout.config import load_config
+    import fescape.cvsetup as cv
+    from fescape.config import load_config
     seen = {}
 
     def fake_resolve(spec, topology, coords=None):
@@ -305,7 +305,7 @@ def test_config_resolves_ml_region_spec(tmp_path, monkeypatch):
 
 
 def test_config_rejects_bad_backend(tmp_path):
-    from fescout.config import load_config
+    from fescape.config import load_config
     with pytest.raises(ValueError):
         load_config(_write(tmp_path, """
             topology: t.prmtop

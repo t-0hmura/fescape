@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from fescout.cv import CollectiveVariable, CVSet
+from fescape.cv import CollectiveVariable, CVSet
 
 
 def test_distance():

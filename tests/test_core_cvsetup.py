@@ -1,8 +1,8 @@
 import pytest
 
-from fescout.cvsetup import build_cvset, resolve_ml_atoms
-from fescout.engine_defaults import merged
-from fescout.cv import CVSet
+from fescape.cvsetup import build_cvset, resolve_ml_atoms
+from fescape.engine_defaults import merged
+from fescape.cv import CVSet
 
 
 def test_build_cvset():
@@ -50,7 +50,7 @@ def _ala():
 
 
 def test_exclude_backbone_keeps_side_chain_only():
-    from fescout.cvsetup import _exclude_backbone
+    from fescape.cvsetup import _exclude_backbone
     parm = _MockParm(_ala(), [])
     kept = _exclude_backbone(parm, list(range(10)))
     kept_names = {parm.atoms[i].name for i in kept}
@@ -58,7 +58,7 @@ def test_exclude_backbone_keeps_side_chain_only():
 
 
 def test_exclude_backbone_proline_keeps_ring_n_ca():
-    from fescout.cvsetup import _exclude_backbone
+    from fescape.cvsetup import _exclude_backbone
     r = _MockRes("PRO")
     names = [("N", 7), ("CA", 6), ("HA", 1), ("CB", 6), ("CG", 6), ("CD", 6), ("C", 6), ("O", 8)]
     atoms = [_MockAtom(i, n, z, r) for i, (n, z) in enumerate(names)]
@@ -68,14 +68,14 @@ def test_exclude_backbone_proline_keeps_ring_n_ca():
 
 
 def test_exclude_backbone_never_trims_ligand():
-    from fescout.cvsetup import _exclude_backbone
+    from fescape.cvsetup import _exclude_backbone
     r = _MockRes("PRE")   # non-standard -> ligand
     atoms = [_MockAtom(0, "C1", 6, r), _MockAtom(1, "N", 7, r), _MockAtom(2, "O", 8, r)]
     assert _exclude_backbone(_MockParm(atoms, []), [0, 1, 2]) == [0, 1, 2]
 
 
 def test_carbon_frontier_gate_silent_on_cc(recwarn):
-    from fescout.cvsetup import _carbon_frontier_gate
+    from fescape.cvsetup import _carbon_frontier_gate
     r = _MockRes("ALA")
     a = [_MockAtom(0, "CB", 6, r), _MockAtom(1, "CA", 6, r)]   # ML={0}, MM={1}: clean Cα-Cβ
     _carbon_frontier_gate(_MockParm(a, [_MockBond(a[0], a[1])]), [0])
@@ -83,7 +83,7 @@ def test_carbon_frontier_gate_silent_on_cc(recwarn):
 
 
 def test_carbon_frontier_gate_warns_on_peptide_cn():
-    from fescout.cvsetup import _carbon_frontier_gate
+    from fescape.cvsetup import _carbon_frontier_gate
     r = _MockRes("ALA")
     a = [_MockAtom(0, "N", 7, r), _MockAtom(1, "C", 6, r)]     # ML={0}, MM={1}: peptide C-N
     with pytest.warns(UserWarning, match="not a single C-C"):
@@ -91,7 +91,7 @@ def test_carbon_frontier_gate_warns_on_peptide_cn():
 
 
 def test_carbon_frontier_gate_raises_on_bond_to_hydrogen():
-    from fescout.cvsetup import _carbon_frontier_gate
+    from fescape.cvsetup import _carbon_frontier_gate
     r = _MockRes("ALA")
     a = [_MockAtom(0, "CB", 6, r), _MockAtom(1, "HB1", 1, r)]  # ML={0}, MM={1}: cut a C-H bond
     with pytest.raises(ValueError, match="hydrogen"):
@@ -101,7 +101,7 @@ def test_carbon_frontier_gate_raises_on_bond_to_hydrogen():
 def test_formal_region_charge_from_residue_tables():
     # residue formal charges give an INTEGER ML charge even when the region cuts side chains, where a
     # partial-charge sum would not: ASP(-1, table) + MG(+2, ion) + LIG(ligand -> round of its partials).
-    from fescout.cvsetup import formal_region_charge
+    from fescape.cvsetup import formal_region_charge
 
     class _Res:
         def __init__(self, idx, name):
@@ -132,7 +132,7 @@ def test_within_excludes_solvent_water():
     The whole water residue (incl. its EPW) is dropped, with a warning; nearby protein/ligand stay."""
     pmd = pytest.importorskip("parmed")
     import numpy as np
-    from fescout.cvsetup import _within_atoms
+    from fescape.cvsetup import _within_atoms
 
     s = pmd.Structure()
     for name, z, resname, resnum in [("C1", 6, "LIG", 1),
@@ -153,7 +153,7 @@ def test_reject_virtual_sites_raises_on_extra_point():
     """The safety net: a virtual site brought into the ML region by an explicit selector (e.g. resname naming
     an OPC water) is rejected — an MLIP has no such particle, so it cannot replace the complete region
     Hamiltonian. No virtual site -> silent pass."""
-    from fescout.cvsetup import _reject_virtual_sites
+    from fescape.cvsetup import _reject_virtual_sites
 
     class _R:
         def __init__(self, idx, name):
@@ -181,7 +181,7 @@ def _periodic_selection_structure(positions, box):
 
 def test_within_uses_periodic_distance_and_keeps_whole_residues():
     import numpy as np
-    from fescout.cvsetup import _within_atoms
+    from fescape.cvsetup import _within_atoms
 
     box = np.eye(3) * 10
     positions = np.array([[0.1, 0, 0], [9.7, 0, 0], [8.7, 0, 0], [5, 0, 0]], dtype=float)
@@ -196,7 +196,7 @@ def test_within_uses_periodic_distance_and_keeps_whole_residues():
 
 def test_within_skew_cell_uses_cartesian_mic_after_fractional_search():
     import numpy as np
-    from fescout.cvsetup import _within_atoms
+    from fescape.cvsetup import _within_atoms
 
     box = np.array([[10.0, 0, 0], [4.0, 8.0, 0], [2.0, 1.0, 9.0]])
     positions = np.array([[0, 0, 0], [0.49, 0.49, 0], [0.49, 0.49, 0.49],
@@ -210,8 +210,8 @@ def test_within_skew_cell_uses_cartesian_mic_after_fractional_search():
 
 def test_endpoint_selection_uses_each_box_and_retains_sorted_union(monkeypatch, tmp_path):
     import numpy as np
-    import fescout.cvsetup as C
-    from fescout.config import _resolve_ml_region_union
+    import fescape.cvsetup as C
+    from fescape.config import _resolve_ml_region_union
 
     pmd = pytest.importorskip("parmed")
     reactant, product = tmp_path / "R.rst7", tmp_path / "P.rst7"
@@ -233,7 +233,7 @@ def test_endpoint_selection_uses_each_box_and_retains_sorted_union(monkeypatch, 
 
 def test_read_state_preserves_skew_cell_and_positions_wrapper(monkeypatch):
     import numpy as np
-    import fescout.cvsetup as C
+    import fescape.cvsetup as C
     from types import SimpleNamespace
 
     pmd = pytest.importorskip("parmed")

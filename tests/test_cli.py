@@ -1,14 +1,14 @@
 import yaml
 from click.testing import CliRunner
 
-from fescout.cli import main
-from fescout.config import load_config
+from fescape.cli import main
+from fescape.config import load_config
 
 
 def test_version():
     r = CliRunner().invoke(main, ["version"])
     assert r.exit_code == 0
-    assert "fescout" in r.output
+    assert "fescape" in r.output
 
 
 def test_string_help_exposes_scheduler_phases():
@@ -39,7 +39,7 @@ def test_init_refuses_to_clobber_existing(tmp_path):
 
 
 def test_template_is_valid_yaml():
-    from fescout.cli import TEMPLATE
+    from fescape.cli import TEMPLATE
     doc = yaml.safe_load(TEMPLATE)
     # the template advertises every required key, so users can fill values in place
     for key in ("topology", "reactant", "product", "ml_region", "cvs"):
@@ -54,7 +54,7 @@ def test_template_is_valid_yaml():
 
 def test_template_loads_after_filling_ml_region(tmp_path):
     # the bare template has an empty ml_region; once filled it must pass load_config
-    from fescout.cli import TEMPLATE
+    from fescape.cli import TEMPLATE
     doc = yaml.safe_load(TEMPLATE)
     doc["ml_region"] = [0, 1, 2]
     p = tmp_path / "system.yaml"

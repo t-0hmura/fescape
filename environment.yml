@@ -1,36 +1,10 @@
-# Conda environment for the MACE + ORB backends (the heavy MD/ML GPU stack).
-#   conda env create -f environment.yml && conda activate fescout
-#
-# TWO envs cover all three backends: this one = MACE + ORB (e3nn 0.4.4); environment-uma.yml = UMA + ORB
-# (e3nn 0.6). MACE and UMA CANNOT share an env: mace-torch hard-pins e3nn==0.4.4 while fairchem-core (UMA)
-# requires e3nn>=0.5, and a MACE foundation checkpoint fails to load under e3nn 0.6. ORB (orb-models) has no
-# e3nn dependency, so it rides either env.
-#
-# GPU/driver: the conda-forge CUDA 12.9 stack ships cubins for sm_86 (RTX3090), sm_90 (H100) and sm_120
-# (RTX5080 Blackwell). The OpenMM CUDA platform runs where the driver is CUDA >= the toolkit (e.g. driver
-# 595); on an older driver (a CUDA 12.7 driver) engine.platform: auto probes and falls back to the
-# OpenMM OpenCL platform (MM on GPU, no CUDA PTX; the MLIP still runs on torch-CUDA). Keep engine.md_precision
-# auto (= double for ML/MM) — mixed/single NaNs the ML/MM MD on both CUDA and OpenCL.
-name: fescout
+# MACE environment. Let pip resolve the backend's compatible current dependencies.
+# conda env create -f environment.yml && conda activate fescape
+name: fescape
 channels: [conda-forge]
 dependencies:
   - python=3.12
-  - cuda-version=12.9          # pins the matching openmm + pytorch CUDA builds
-  - openmm>=8.6.1
-  - pytorch=2.12.*=cuda129*    # cubins: sm_86/90/100/120 + compute_120 PTX
-  - pymbar=4.*
-  - parmed=4.*
-  - ase=3.*
-  - netcdf4                    # AMBER-NetCDF trajectory recorder; without it parmed falls back to a slow
-                               # scipy writer that materially slows a production FES (many recorded frames)
-  - numpy>=1.23
-  - scipy>=1.9
-  - click>=8.1
-  - pyyaml>=6.0
-  - matplotlib-base>=3.6
   - pip
   - pip:
-      - mace-torch>=0.3.8       # MACE backend (not on conda-forge); pins e3nn 0.4.4 (do NOT add fairchem here)
-      - orb-models              # ORB backend; no e3nn dep, co-installs with the e3nn-0.4 MACE stack
-      - openmmml>=1.7
-      - -e .                    # fescout
+      - openmm[cuda13]>=8.6.1
+      - -e .[md,mace]

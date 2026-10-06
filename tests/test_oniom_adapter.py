@@ -6,8 +6,8 @@ mm = pytest.importorskip("openmm")
 pytest.importorskip("openmmml")
 pytest.importorskip("ase")
 from openmm import app, unit
-from fescout.openmmml_adapter import create_mixed_system
-from fescout.mlmm import build_ml_force, carve_mm_system
+from fescape.openmmml_adapter import create_mixed_system
+from fescape.mlmm import build_ml_force, carve_mm_system
 from test_openmmml_adapter import (
     PairCalculator, QuadraticCalculator, cap_oracle, electrostatics, evaluate, fixture_system,
 )
@@ -85,7 +85,7 @@ def test_multiple_links_to_one_mm_parent_keep_oniom_support(link_mode):
 
 
 def test_shared_parent_rejects_changed_upstream_particle_mapping(monkeypatch):
-    from fescout._vendor.openmmml import utilities
+    from fescape._vendor.openmmml import utilities
     top, system, _, _, _ = fixture_system(0, False)
     atoms = list(top.atoms())
     top.addBond(atoms[0], atoms[2])

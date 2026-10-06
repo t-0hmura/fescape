@@ -6,7 +6,7 @@ multi-TS path for a freely optimized `string`.
 import numpy as np
 import pytest
 
-from fescout.tsextract import _segment_barriers, _reactant_side_basin, _peak_barriers, _read_frames
+from fescape.tsextract import _segment_barriers, _reactant_side_basin, _peak_barriers, _read_frames
 
 
 def _grid(n=101):
@@ -93,7 +93,7 @@ def test_peak_barriers_step2_referenced_to_intermediate_not_reactant():
 
 def _recording_with_distinct_boxes(tmp_path):
     from scipy.io import netcdf_file
-    from fescout.recorder import box6_from_vectors
+    from fescape.recorder import box6_from_vectors
 
     nc = tmp_path / "umbrella.nc"
     coords = np.arange(4 * 2 * 3, dtype="float32").reshape(4, 2, 3)
@@ -113,8 +113,8 @@ def _recording_with_distinct_boxes(tmp_path):
 def test_select_shooting_points_preserves_frame_specific_triclinic_boxes(tmp_path, monkeypatch):
     pytest.importorskip("parmed")
     from types import SimpleNamespace
-    from fescout import fes
-    from fescout.tsextract import select_shooting_points
+    from fescape import fes
+    from fescape.tsextract import select_shooting_points
 
     _, coords, boxes, _ = _recording_with_distinct_boxes(tmp_path)
     np.savez(tmp_path / "fes.npz", s=[0., 0.5, 1.], F_s=[0., 5., 0.], **{"lambda": 1.})
@@ -134,7 +134,7 @@ def test_extract_labels_projected_pmf_maximum_as_candidate(tmp_path, monkeypatch
     parmed = pytest.importorskip("parmed")
     import json
     from types import SimpleNamespace
-    from fescout import tsextract
+    from fescape import tsextract
 
     nc, coords, _, cells = _recording_with_distinct_boxes(tmp_path)
     written = []
@@ -170,7 +170,7 @@ def test_extract_labels_projected_pmf_maximum_as_candidate(tmp_path, monkeypatch
 def test_extract_rejects_missing_recorded_cell_for_periodic_topology(tmp_path, monkeypatch):
     parmed = pytest.importorskip("parmed")
     from types import SimpleNamespace
-    from fescout import tsextract
+    from fescape import tsextract
 
     monkeypatch.setattr(parmed, "load_file", lambda path: SimpleNamespace(box=np.array([10.] * 3 + [90.] * 3)))
     monkeypatch.setattr(tsextract, "frame_s", lambda *args: np.array([0.5]))

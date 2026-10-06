@@ -2,15 +2,15 @@
 import numpy as np
 import pytest
 
-from fescout import fes, tsextract
-from fescout.cv import CVSet, CollectiveVariable
+from fescape import fes, tsextract
+from fescape.cv import CVSet, CollectiveVariable
 
 
 @pytest.fixture
 def recorded_windows(tmp_path, monkeypatch):
     pytest.importorskip("parmed")
     from scipy.io import netcdf_file
-    from fescout.recorder import box6_from_vectors
+    from fescape.recorder import box6_from_vectors
 
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
     centers = np.array([[0.0], [1.0]])

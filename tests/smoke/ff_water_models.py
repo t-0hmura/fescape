@@ -1,4 +1,4 @@
-"""Force-field / water-model smoke for fescout's ML/MM engine — self-contained beyond the built systems.
+"""Force-field / water-model smoke for fescape's ML/MM engine — self-contained beyond the built systems.
 
 The only thing that varies across force fields for the engine is **virtual sites**: OPC is 4-point (an EPW
 massless virtual site per water); OPC3 / TIP3P are 3-point (none). This builds nothing itself — run
@@ -10,7 +10,7 @@ solute plus a few nearby whole waters in the ML region and asserts the discrimin
   - OPC3 / TIP3P (3pt) -> the MD runs finite with NO virtual-site-exclusion warning (clean 3-point path).
 
 Not a CI test (needs AmberTools to build + a GPU/ML env to run):
-    conda activate swarmfes  # (or swarmfes-uma)
+    conda activate fescape  # (or fescape-uma)
     python tests/smoke/ff_water_models.py [SYSTEMS_DIR]   # default: this file's directory
 """
 import glob
@@ -21,9 +21,9 @@ import warnings
 import numpy as np
 import parmed as pmd
 
-from fescout.cv import CollectiveVariable, CVSet
-from fescout.cvsetup import resolve_ml_atoms
-from fescout.engines.openmm_nnpmm import OpenMMEngine
+from fescape.cv import CollectiveVariable, CVSet
+from fescape.cvsetup import resolve_ml_atoms
+from fescape.engines.openmm_nnpmm import OpenMMEngine
 
 # (system tag, has 4-point virtual sites)
 CASES = [("ff19SB_opc", True), ("ff19SB_opc3", False), ("ff14SB_tip3p", False)]

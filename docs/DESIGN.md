@@ -1,4 +1,4 @@
-# FEScout implementation
+# FEScape implementation
 
 ## Execution and data ownership
 
@@ -44,7 +44,7 @@ field or emergent screened behavior does not make a model an Ewald/PME calculato
 Native embedding/returnInfo capability selects the installed implementation. Stable releases
 without that API, MM extra-point cases, and the affected PME/link case use a bounded, fixed
 upstream backport. Its MIT notice, source SHA and local corrections are recorded in
-`src/fescout/_vendor/openmmml/PROVENANCE.md`. No installed package or global registry is patched.
+`src/fescape/_vendor/openmmml/PROVENANCE.md`. No installed package or global registry is patched.
 
 `method: oniom` uses the same native/backported link-site builder and ASE bridge, with an isolated
 high-level model. Fixed uses upstream covalent radii; scaled uses `r_H = r_ML + g (r_MM-r_ML)`
@@ -119,5 +119,5 @@ near zero and one. The software reports evidence without assigning automatic TSE
 
 The [full-enzyme eSEN-omol paper](https://arxiv.org/html/2609.09293v1) informs pure-ML
 periodic sampling and heterogeneous umbrella strengths. Its reported setup uses ASE/PLUMED,
-BayesWHAM and multiple convergence diagnostics; it does not validate the FEScout integrator,
-ML/MM boundary model or committor criteria. FEScout's default estimator remains MBAR.
+BayesWHAM and multiple convergence diagnostics; it does not validate the FEScape integrator,
+ML/MM boundary model or committor criteria. FEScape's default estimator remains MBAR.

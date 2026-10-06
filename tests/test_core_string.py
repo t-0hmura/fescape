@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from fescout.string import String
+from fescape.string import String
 
 
 def test_linear_endpoints_and_spacing():

@@ -2,11 +2,11 @@
 
 This is the test that would have caught the portability bug: on an old-driver GPU the OpenMM CUDA kernel
 loads lazily at the first force eval, so CUDA_ERROR_UNSUPPORTED_PTX_VERSION fires at the probe / minimize /
-step — after a creation-only loop already committed to CUDA. GPU-free: it stubs fescout._omm._omm().
+step — after a creation-only loop already committed to CUDA. GPU-free: it stubs fescape._omm._omm().
 """
 import pytest
 
-import fescout._omm as omm
+import fescape._omm as omm
 
 
 class _FakeState:

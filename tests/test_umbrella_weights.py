@@ -2,8 +2,8 @@
 import numpy as np
 import pytest
 
-from fescout import fes
-from fescout.cv import CollectiveVariable, CVSet
+from fescape import fes
+from fescape.cv import CollectiveVariable, CVSet
 
 pytest.importorskip("pymbar")
 

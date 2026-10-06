@@ -1,8 +1,8 @@
 #!/bin/bash
 # Build the tiny ACE-ALA-NME systems the force-field / water-model smoke needs, one per (protein FF, water
-# model). Needs AmberTools (tleap) on PATH — it is NOT in the fescout runtime env; use an AmberTools env,
+# model). Needs AmberTools (tleap) on PATH — it is NOT in the fescape runtime env; use an AmberTools env,
 # e.g. `conda activate AmberTools24 && bash ff_water_models_build.sh [OUTDIR]`.
-# The only thing that varies for fescout's engine is virtual sites: OPC is 4-point (one EPW per water),
+# The only thing that varies for fescape's engine is virtual sites: OPC is 4-point (one EPW per water),
 # OPC3 / TIP3P are 3-point (none). Systems land in OUTDIR (default: this script's directory).
 set -euo pipefail
 OUT="${1:-$(cd "$(dirname "$0")" && pwd)}"

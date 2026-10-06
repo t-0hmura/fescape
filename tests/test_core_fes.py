@@ -5,10 +5,10 @@ kB*T = 1 and check the recovered 1D PMF barrier matches the known double-well ba
 import numpy as np
 import pytest
 
-from fescout.cv import CollectiveVariable, CVSet
-from fescout.engines.mock import MockEngine, double_well
-from fescout.string import String
-from fescout import fes
+from fescape.cv import CollectiveVariable, CVSet
+from fescape.engines.mock import MockEngine, double_well
+from fescape.string import String
+from fescape import fes
 
 pytest.importorskip("pymbar")
 
@@ -71,14 +71,14 @@ def test_2d_fes_diagonal_path_no_keyerror(tmp_path):
     assert np.nanmin(Fz) == pytest.approx(0.0, abs=1e-6)      # from-lowest reference
     assert out["z_grid"].shape == (2, 40)
 
-    from fescout.analysis import save_results
+    from fescape.analysis import save_results
     save_results(tmp_path, centers, out)
     with np.load(tmp_path / "fes.npz") as saved:
         np.testing.assert_allclose(saved["z_grid"], out["z_grid"])
 
 
 def test_forward_barrier_uses_only_the_reactant_side_basin():
-    from fescout.analysis import forward_barrier
+    from fescape.analysis import forward_barrier
 
     # The product is lower than the reactant: full range is 5, but the forward barrier is 5 - 2 = 3.
     assert forward_barrier(np.array([2.0, 5.0, 0.0])) == pytest.approx(3.0)
@@ -87,8 +87,8 @@ def test_forward_barrier_uses_only_the_reactant_side_basin():
 def test_path_cv_matches_index_form_for_equally_spaced_images():
     """Arc-length labels reduce to the plain Branduardi index form when spacing is uniform, so the change
     is backward compatible for every existing equally spaced string."""
-    from fescout.cv import CollectiveVariable, CVSet
-    from fescout.fes import path_cv
+    from fescape.cv import CollectiveVariable, CVSet
+    from fescape.fes import path_cv
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="a"),
                    CollectiveVariable("distance", [(2, 3)], name="b")])
     M = 9
@@ -106,8 +106,8 @@ def test_path_cv_matches_index_form_for_equally_spaced_images():
 def test_path_cv_is_invariant_to_refining_windows_on_the_same_path():
     """The property TS-region refinement depends on: adding images along the SAME geometric path must not
     move a configuration's s. Index labels fail this; arc-length labels pass it."""
-    from fescout.cv import CollectiveVariable, CVSet
-    from fescout.fes import path_cv
+    from fescape.cv import CollectiveVariable, CVSet
+    from fescape.fes import path_cv
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="a"),
                    CollectiveVariable("distance", [(2, 3)], name="b")])
     coarse_x = np.linspace(0.0, 4.0, 9)
@@ -125,8 +125,8 @@ def test_path_cv_is_invariant_to_refining_windows_on_the_same_path():
 
 def test_path_cv_zeta_keeps_the_stabilization_offset():
     """zeta = -(1/lam) log sum_k exp(-lam d2_k); factoring out exp(-lam d2_min) must be added back."""
-    from fescout.cv import CollectiveVariable, CVSet
-    from fescout.fes import path_cv
+    from fescape.cv import CollectiveVariable, CVSet
+    from fescape.fes import path_cv
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="a")])
     images = np.linspace(0.0, 2.0, 5).reshape(-1, 1)
     z = np.array([[7.0]])                       # far from every image -> large offset
@@ -138,9 +138,9 @@ def test_path_cv_zeta_keeps_the_stabilization_offset():
 
 
 def _toy_umbrella_setup(M=6):
-    from fescout.cv import CollectiveVariable, CVSet
-    from fescout.engines.mock import MockEngine
-    from fescout.string import String
+    from fescape.cv import CollectiveVariable, CVSet
+    from fescape.engines.mock import MockEngine
+    from fescape.string import String
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
     string = String(np.linspace(-1.0, 1.0, M).reshape(-1, 1))
     engine = MockEngine(cvset, z0=np.array([-1.0]))
@@ -150,7 +150,7 @@ def _toy_umbrella_setup(M=6):
 def test_run_umbrella_subset_and_collect(tmp_path):
     """One process per window (a scheduler array job) must reproduce the serial loop: each window writes
     its own file, and collect refuses to proceed while any window is missing."""
-    from fescout.fes import run_umbrella, collect_window_samples
+    from fescape.fes import run_umbrella, collect_window_samples
     M = 6
     wdir = tmp_path / "windows"
     kw = {"window_steps": 40, "window_equil_steps": 5, "record_stride": 0}
@@ -167,7 +167,7 @@ def test_run_umbrella_subset_and_collect(tmp_path):
 
 
 def test_run_umbrella_rejects_out_of_range_window(tmp_path):
-    from fescout.fes import run_umbrella
+    from fescape.fes import run_umbrella
     cvset, string, engine = _toy_umbrella_setup(4)
     with pytest.raises(ValueError, match="out of range"):
         run_umbrella(engine, cvset, string, 10.0, fes_kw={"window_steps": 10},
@@ -178,8 +178,8 @@ def test_window_steps_never_overruns_and_honours_per_window_override():
     """The old loop ran a whole stride past the target whenever window_steps was not a stride multiple,
     and every window was forced to the same length — which is what blocks spending more samples on a
     barrier region than on a flat basin."""
-    from fescout.fes import run_umbrella, window_steps_for
-    from fescout.engine_defaults import FES_KW, merged
+    from fescape.fes import run_umbrella, window_steps_for
+    from fescape.engine_defaults import FES_KW, merged
     cfg = merged(FES_KW, {"window_steps": 100, "window_steps_by_index": {2: 250}})
     assert window_steps_for(cfg, 0) == 100 and window_steps_for(cfg, 2) == 250
 
@@ -264,7 +264,7 @@ def test_decorrelation_observable_uses_each_windows_force_vector():
 
 
 def test_atomic_npz_failure_keeps_prior_target_and_cleans_temp(monkeypatch, tmp_path):
-    from fescout.fes import atomic_save_npz
+    from fescape.fes import atomic_save_npz
 
     target = tmp_path / "result.npz"
     target.write_bytes(b"previous")
@@ -296,7 +296,7 @@ def _acceptance_fixture():
 
 
 def test_fes_acceptance_passes_connected_internal_barrier():
-    from fescout.fe_core import _validate_fes_acceptance
+    from fescape.fe_core import _validate_fes_acceptance
     cvset, string, result, cfg = _acceptance_fixture()
     _validate_fes_acceptance(result, string, cvset, cfg, segment_bounds=[5], label="test")
 
@@ -308,7 +308,7 @@ def test_fes_acceptance_passes_connected_internal_barrier():
     ("endpoint", "has not turned over"),
 ])
 def test_fes_acceptance_rejects_scientific_support_defects(defect, match):
-    from fescout.fe_core import _validate_fes_acceptance
+    from fescape.fe_core import _validate_fes_acceptance
     cvset, string, result, cfg = _acceptance_fixture()
     if defect == "overlap":
         result["adjacent_overlap"][2] = 0.001
@@ -328,7 +328,7 @@ def test_fes_acceptance_rejects_scientific_support_defects(defect, match):
     ("adjacent_overlap", "neighbor-overlap diagnostics"),
 ])
 def test_fes_acceptance_fails_closed_when_diagnostics_are_missing(missing, match):
-    from fescout.fe_core import _validate_fes_acceptance
+    from fescape.fe_core import _validate_fes_acceptance
     cvset, string, result, cfg = _acceptance_fixture()
     result.pop(missing)
     with pytest.raises(RuntimeError, match=match):
@@ -337,7 +337,7 @@ def test_fes_acceptance_fails_closed_when_diagnostics_are_missing(missing, match
 
 
 def test_fes_acceptance_rejects_endpoint_tied_maximum():
-    from fescout.fe_core import _validate_fes_acceptance
+    from fescape.fe_core import _validate_fes_acceptance
     cvset, string, result, cfg = _acceptance_fixture()
     result["F_s"] = np.array([0.0, 0.5, 1.5, 3.0, 4.0, 4.0, 4.0, 4.0, 4.0])
     with pytest.raises(RuntimeError, match="has not turned over"):
@@ -346,10 +346,10 @@ def test_fes_acceptance_rejects_endpoint_tied_maximum():
 
 
 def test_finalize_rejects_before_writing_fes_artifacts(monkeypatch, tmp_path):
-    from fescout.fe_core import finalize_fes
+    from fescape.fe_core import finalize_fes
     cvset, string, result, acceptance = _acceptance_fixture()
     result["adjacent_overlap"][1] = 0.0
-    monkeypatch.setattr("fescout.fes.fes_mbar", lambda *args, **kwargs: result)
+    monkeypatch.setattr("fescape.fes.fes_mbar", lambda *args, **kwargs: result)
     cfg = {"fes": {"window_force": 20.0, "estimator": "mbar", **acceptance},
            "topology": "unused.parm7"}
     # A rejected rerun must invalidate prior publications, not merely avoid writing replacements.

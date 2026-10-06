@@ -7,11 +7,11 @@ import builtins
 import numpy as np
 import pytest
 
-from fescout.cv import CollectiveVariable, CVSet
-from fescout.engines.mock import MockEngine, double_well
-from fescout.recorder import TrajectoryRecorder
-from fescout.string import String
-from fescout import fes
+from fescape.cv import CollectiveVariable, CVSet
+from fescape.engines.mock import MockEngine, double_well
+from fescape.recorder import TrajectoryRecorder
+from fescape.string import String
+from fescape import fes
 
 
 def _engine():

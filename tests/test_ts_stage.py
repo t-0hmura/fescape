@@ -9,8 +9,8 @@ import pytest
 
 @pytest.mark.parametrize("n_points", [1, 2])
 def test_stage_persists_censoring_and_candidate_status(tmp_path, monkeypatch, n_points):
-    from fescout import cvsetup
-    from fescout.stages import ts
+    from fescape import cvsetup
+    from fescape.stages import ts
 
     method_dir = tmp_path / "d_umbrella"
     method_dir.mkdir()
@@ -50,7 +50,7 @@ def test_stage_persists_censoring_and_candidate_status(tmp_path, monkeypatch, n_
         def cv(self):
             return np.zeros(1)
 
-    monkeypatch.setitem(sys.modules, "fescout.engines.openmm_nnpmm",
+    monkeypatch.setitem(sys.modules, "fescape.engines.openmm_nnpmm",
                         SimpleNamespace(OpenMMEngine=UncommittedEngine))
     monkeypatch.setattr(cvsetup, "build_cvset", lambda specs: SimpleNamespace(names=["x"]))
     monkeypatch.setattr(cvsetup, "read_state_ang", lambda *args: (np.zeros((2, 3)), np.eye(3) * 10.))

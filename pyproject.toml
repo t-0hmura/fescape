@@ -1,13 +1,13 @@
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=84.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "fescout"
+name = "fescape"
 version = "0.1.0"
-description = "FEScout — Free Energy Surface Calculation via string Optimization, Umbrella sampling, and TS validation (ML/MM reaction FES from MD-ready endpoints)"
+description = "Molecular dynamics and reaction free-energy sampling with MM, ML, and ML/MM Hamiltonians"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Takuto Omura" }]
@@ -18,25 +18,25 @@ classifiers = [
 ]
 
 # The heavy MD/ML stack (OpenMM + openmm-ml + parmed + pymbar + a MACE/UMA backend) comes from the conda
-# env (environment.yml) and is imported lazily; fescout's own hard deps are just the thin CPU layer.
+# env (environment.yml) and is imported lazily; fescape's own hard deps are just the thin CPU layer.
 dependencies = [
-    "numpy>=1.23",
-    "scipy>=1.9",
-    "click>=8.1",
-    "pyyaml>=6.0",
-    "ase>=3.23",
+    "numpy>=2.0",
+    "scipy>=1.18.1",
+    "click>=8.5.0",
+    "pyyaml>=6.0.3",
+    "ase>=3.29.0",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0"]
-md = ["openmm>=8.6.1", "openmmml>=1.7", "parmed>=4", "pymbar>=4", "netCDF4>=1.6", "matplotlib>=3.6"]
+dev = ["pytest>=9.1.1"]
+md = ["openmm>=8.6.1", "openmmml>=1.8", "parmed>=4.3.1", "pymbar>=4.0.3", "netCDF4>=1.7.4", "matplotlib>=3.11.2"]
 # ML-backend extras; the md extra supplies OpenMM and analysis/trajectory dependencies.
-mace = ["mace-torch>=0.3.8"]         # MACE backend
-uma = ["fairchem-core>=2.0"]         # UMA backend (needs e3nn>=0.5 -> its own env; see environment-uma.yml)
-orb = ["orb-models"]                 # ORB backend (no e3nn pin; rides either env)
+mace = ["mace-torch>=0.3.16"]         # MACE backend
+uma = ["fairchem-core>=2.23.0"]         # UMA backend (needs e3nn>=0.5 -> its own env; see environment-uma.yml)
+orb = ["orb-models>=0.7.0"]                 # ORB backend (no e3nn pin; rides either env)
 
 [project.scripts]
-fescout = "fescout.cli:main"
+fescape = "fescape.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -45,4 +45,4 @@ where = ["src"]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-"fescout._vendor.openmmml" = ["PROVENANCE.md"]
+"fescape._vendor.openmmml" = ["PROVENANCE.md"]

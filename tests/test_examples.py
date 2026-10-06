@@ -8,8 +8,8 @@ import os
 import pytest
 import yaml
 
-from fescout.config import _validate_cvs
-from fescout.cvsetup import resolve_ml_atoms
+from fescape.config import _validate_cvs
+from fescape.cvsetup import resolve_ml_atoms
 
 _KNOWN_SELECTORS = {"amber_mask", "residues", "ligand", "resname", "within", "model_pdb"}
 _EXAMPLES = sorted(glob.glob(os.path.join(os.path.dirname(__file__), os.pardir, "example", "*.yaml")))

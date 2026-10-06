@@ -1,10 +1,10 @@
-"""Fixed reaction-coordinate path builder (uses fescout.String)."""
+"""Fixed reaction-coordinate path builder (uses fescape.String)."""
 import numpy as np
 import pytest
 
-pytest.importorskip('fescout')
+pytest.importorskip('fescape')
 
-from fescout.rxnpath import build_fixed_string
+from fescape.rxnpath import build_fixed_string
 
 INF2 = np.array([np.inf, np.inf])
 
@@ -63,14 +63,14 @@ def test_build_fixed_string_periodic_shortest_path():
 
 
 def test_initial_string_from_structures(monkeypatch):
-    from fescout.cv import CollectiveVariable, CVSet
-    import fescout.rxnpath as rx
+    from fescape.cv import CollectiveVariable, CVSet
+    import fescape.rxnpath as rx
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="d")])
     # 3 structures with CV (the 0-1 distance) = 1.0, 2.0, 3.0
     coords = {"R": np.array([[0, 0, 0], [1.0, 0, 0]]),
               "I": np.array([[0, 0, 0], [2.0, 0, 0]]),
               "P": np.array([[0, 0, 0], [3.0, 0, 0]])}
-    monkeypatch.setattr("fescout.cvsetup.read_state_ang", lambda path, top: (coords[path], None))
+    monkeypatch.setattr("fescape.cvsetup.read_state_ang", lambda path, top: (coords[path], None))
     string = rx.initial_string_from_structures(["R", "I", "P"], cvset, "top.prmtop", n_images=5)
     assert string.images.shape == (5, 1)
     assert np.isclose(string.images[0, 0], 1.0) and np.isclose(string.images[-1, 0], 3.0)

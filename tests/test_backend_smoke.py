@@ -1,22 +1,22 @@
 """GPU/ML smoke for the ML backends — self-contained, no external data. Skipped in CI (no ML stack).
 
-Each installed backend is built through ``fescout.backends.build_ase_calculator`` and exercised on a tiny
+Each installed backend is built through ``fescape.backends.build_ase_calculator`` and exercised on a tiny
 molecule to confirm two things the CPU logic tests can't:
 
-  1. the ASE calculator returns FINITE energy + forces through the ASE interface fescout's ML PythonForce will
+  1. the ASE calculator returns FINITE energy + forces through the ASE interface fescape's ML PythonForce will
      driven by (``get_potential_energy`` / ``get_forces`` on an ``ase.Atoms``), and
   2. the model actually CONSUMES ``atoms.info['charge'/'spin']`` — energy at charge 0 differs from the same
-     geometry at a different charge. fescout's ML PythonForce writes exactly these keys onto atoms.info each step, so if a
+     geometry at a different charge. fescape's ML PythonForce writes exactly these keys onto atoms.info each step, so if a
      backend ignored them every "charged active site is in-domain" claim would be false (the whole reason to
      move off neutral-organic MACE-OFF).
 
-Run on a GPU node in the backend's env, e.g. ``conda activate swarmfes && pytest tests/test_backend_smoke.py``.
+Run on a GPU node in the backend's env, e.g. ``conda activate fescape && pytest tests/test_backend_smoke.py``.
 The full ML/MM + MM-only pipeline on a real solvated system is the CM/BezA end-to-end job, not this unit smoke.
 """
 import numpy as np
 import pytest
 
-from fescout.backends import build_ase_calculator
+from fescape.backends import build_ase_calculator
 
 # (mlip, import name to gate on)
 _BACKENDS = [("mace", "mace.calculators"), ("uma", "fairchem.core"), ("orb", "orb_models.forcefield")]
@@ -76,7 +76,7 @@ def test_link_atom_force_redistribution_finite_difference():
     mm = pytest.importorskip("openmm")
     app = pytest.importorskip("openmm.app")
     from openmm import unit
-    from fescout.mlmm import build_ml_force, find_boundary_bonds
+    from fescape.mlmm import build_ml_force, find_boundary_bonds
 
     top = app.Topology()
     res = top.addResidue("ETH", top.addChain())

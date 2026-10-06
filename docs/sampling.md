@@ -16,13 +16,13 @@ basins. A low PMF barrier or successful program exit alone does not establish a 
 ## Run the workflow
 
 ```bash
-fescout init -o system.yaml
+fescape init -o system.yaml
 # Edit the prepared inputs, physical model, CVs, and sampling settings.
-fescout umbrella -c system.yaml -w run
-# Alternatively: fescout string -c system.yaml -w run
+fescape umbrella -c system.yaml -w run
+# Alternatively: fescape string -c system.yaml -w run
 
-fescout committor -c system.yaml -w run --dry-run
-fescout committor -c system.yaml -w run
+fescape committor -c system.yaml -w run --dry-run
+fescape committor -c system.yaml -w run
 ```
 
 `ts` is also accepted as the committor command. If both FES methods are present, choose
@@ -91,7 +91,7 @@ Keep `fes.record_stride > 0` to save coordinates, cells, CVs, window IDs and ste
 uses these recorded CV rows for a separate, matching PyMBAR weight calculation. The PMF's CV sampling
 stride can differ from the coordinate recording stride.
 
-FEScout removes the detected equilibration segment and thins correlation in each window's restraint
+FEScape removes the detected equilibration segment and thins correlation in each window's restraint
 energy using PyMBAR timeseries tools. It then selects a uniform subset of the retained frames inside
 the requested region and retains their unbiased importance weights. All sampling windows must be
 represented in the recording. A single CV-based correlation test cannot prove that slow protein or

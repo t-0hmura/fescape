@@ -5,12 +5,12 @@ machinery (which checks those files) drives skip/force/--from behaviour exactly 
 """
 import pytest
 
-from fescout.pipeline import (STAGES, status, run_pipeline, run_single_stage, run_umbrella_pipeline,
+from fescape.pipeline import (STAGES, status, run_pipeline, run_single_stage, run_umbrella_pipeline,
                               run_string_pipeline, _expected_fp, _stage_index)
-from fescout.stages.minimize import min_output
-from fescout.stages.equilibrate import eq_output
-from fescout.stages.release import release_output
-from fescout.stages.swarm import swarm_output
+from fescape.stages.minimize import min_output
+from fescape.stages.equilibrate import eq_output
+from fescape.stages.release import release_output
+from fescape.stages.swarm import swarm_output
 
 
 @pytest.fixture
@@ -38,16 +38,16 @@ def stubbed(monkeypatch, tmp_path):
             touch(swarm_output(wd))
 
     def fake_umbrella(cfg, wd, do_fes=True, logger=print):
-        from fescout.stages.umbrella import umbrella_output
+        from fescape.stages.umbrella import umbrella_output
         calls.append(("umbrella", do_fes))
         if do_fes:
             touch(umbrella_output(wd))
 
-    monkeypatch.setattr("fescout.stages.minimize.run_minimize", fake_min)
-    monkeypatch.setattr("fescout.stages.equilibrate.run_equilibrate", fake_eq)
-    monkeypatch.setattr("fescout.stages.release.run_release", fake_rel)
-    monkeypatch.setattr("fescout.stages.swarm.run_swarm", fake_swarm)
-    monkeypatch.setattr("fescout.stages.umbrella.run_umbrella_method", fake_umbrella)
+    monkeypatch.setattr("fescape.stages.minimize.run_minimize", fake_min)
+    monkeypatch.setattr("fescape.stages.equilibrate.run_equilibrate", fake_eq)
+    monkeypatch.setattr("fescape.stages.release.run_release", fake_rel)
+    monkeypatch.setattr("fescape.stages.swarm.run_swarm", fake_swarm)
+    monkeypatch.setattr("fescape.stages.umbrella.run_umbrella_method", fake_umbrella)
     return calls, tmp_path
 
 
@@ -161,8 +161,8 @@ def test_from_stage_invalidates_downstream_sentinels(stubbed):
 
 
 def test_umbrella_pipeline_runs_mm_prep_then_umbrella(stubbed):
-    from fescout.pipeline import run_umbrella_pipeline
-    from fescout.stages.umbrella import umbrella_output
+    from fescape.pipeline import run_umbrella_pipeline
+    from fescape.stages.umbrella import umbrella_output
     calls, wd = stubbed
     st = run_umbrella_pipeline({}, wd, do_fes=True, logger=lambda *a: None)
     assert _stage_names(calls) == ["minimize", "equilibrate", "release", "umbrella"]
@@ -182,8 +182,8 @@ def test_umbrella_pipeline_force_reruns(stubbed):
 
 
 def test_umbrella_array_phases_mark_complete_only_at_collect(stubbed, monkeypatch):
-    from fescout.stages.umbrella import umbrella_output
-    from fescout.stages.ts import committor_output
+    from fescape.stages.umbrella import umbrella_output
+    from fescape.stages.ts import committor_output
     calls, wd = stubbed
     run_umbrella_pipeline(_CFG, wd, logger=lambda *a: None)  # establish current MM prep
     committor_output(wd).parent.mkdir(parents=True, exist_ok=True)
@@ -201,9 +201,9 @@ def test_umbrella_array_phases_mark_complete_only_at_collect(stubbed, monkeypatc
         umbrella_output(workdir).parent.mkdir(parents=True, exist_ok=True)
         umbrella_output(workdir).write_text("fes")
 
-    monkeypatch.setattr("fescout.stages.umbrella.prepare_umbrella_method", prepare)
-    monkeypatch.setattr("fescout.stages.umbrella.run_umbrella_window", window)
-    monkeypatch.setattr("fescout.stages.umbrella.collect_umbrella_method", collect)
+    monkeypatch.setattr("fescape.stages.umbrella.prepare_umbrella_method", prepare)
+    monkeypatch.setattr("fescape.stages.umbrella.run_umbrella_window", window)
+    monkeypatch.setattr("fescape.stages.umbrella.collect_umbrella_method", collect)
 
     assert not run_umbrella_pipeline(_CFG, wd, phase="prepare", logger=lambda *a: None)["umbrella"]
     assert not committor_output(wd).exists()
@@ -217,7 +217,7 @@ def test_umbrella_collect_refuses_stale_prep_without_recomputing(stubbed, monkey
     calls, wd = stubbed
     collect_calls = []
     monkeypatch.setattr(
-        "fescout.stages.umbrella.collect_umbrella_method",
+        "fescape.stages.umbrella.collect_umbrella_method",
         lambda cfg, workdir, logger=print: collect_calls.append(workdir),
     )
 
@@ -244,9 +244,9 @@ def test_string_array_phases_mark_complete_only_at_collect(stubbed, monkeypatch)
         swarm_output(workdir).parent.mkdir(parents=True, exist_ok=True)
         swarm_output(workdir).write_text("fes")
 
-    monkeypatch.setattr("fescout.stages.swarm.prepare_swarm_method", prepare)
-    monkeypatch.setattr("fescout.stages.swarm.run_swarm_window", window)
-    monkeypatch.setattr("fescout.stages.swarm.collect_swarm_method", collect)
+    monkeypatch.setattr("fescape.stages.swarm.prepare_swarm_method", prepare)
+    monkeypatch.setattr("fescape.stages.swarm.run_swarm_window", window)
+    monkeypatch.setattr("fescape.stages.swarm.collect_swarm_method", collect)
 
     assert not run_string_pipeline(
         _CFG, wd, phase="prepare", logger=lambda *a: None)["swarm"]
@@ -262,7 +262,7 @@ def test_string_collect_refuses_stale_prep_without_recomputing(stubbed, monkeypa
     calls, wd = stubbed
     collect_calls = []
     monkeypatch.setattr(
-        "fescout.stages.swarm.collect_swarm_method",
+        "fescape.stages.swarm.collect_swarm_method",
         lambda cfg, workdir, logger=print: collect_calls.append(workdir),
     )
 
@@ -274,8 +274,8 @@ def test_string_collect_refuses_stale_prep_without_recomputing(stubbed, monkeypa
 
 
 def test_umbrella_window_rerun_invalidates_prior_fes_and_committor(stubbed, monkeypatch):
-    from fescout.stages.umbrella import umbrella_output
-    from fescout.stages.ts import committor_output
+    from fescape.stages.umbrella import umbrella_output
+    from fescape.stages.ts import committor_output
 
     _calls, wd = stubbed
     run_umbrella_pipeline(_CFG, wd, logger=lambda *a: None)
@@ -284,7 +284,7 @@ def test_umbrella_window_rerun_invalidates_prior_fes_and_committor(stubbed, monk
     assert umbrella_output(wd).exists() and committor_output(wd).exists()
 
     monkeypatch.setattr(
-        "fescout.stages.umbrella.run_umbrella_window",
+        "fescape.stages.umbrella.run_umbrella_window",
         lambda cfg, workdir, index, logger=print: None,
     )
     result = run_umbrella_pipeline(
@@ -299,16 +299,16 @@ def test_concurrent_window_invalidation_uses_unique_manifest_temporaries(stubbed
     from concurrent.futures import ThreadPoolExecutor
     import json
 
-    from fescout import pipeline
-    from fescout.stages.umbrella import umbrella_output
-    from fescout.stages.ts import committor_output
+    from fescape import pipeline
+    from fescape.stages.umbrella import umbrella_output
+    from fescape.stages.ts import committor_output
 
     _calls, wd = stubbed
     run_umbrella_pipeline(_CFG, wd, logger=lambda *a: None)
     committor_output(wd).parent.mkdir(parents=True, exist_ok=True)
     committor_output(wd).write_text("stale")
     monkeypatch.setattr(
-        "fescout.stages.umbrella.run_umbrella_window",
+        "fescape.stages.umbrella.run_umbrella_window",
         lambda cfg, workdir, index, logger=print: None,
     )
 
@@ -328,7 +328,7 @@ def test_concurrent_window_invalidation_uses_unique_manifest_temporaries(stubbed
 
 
 def test_attempted_umbrella_reprepare_invalidates_old_publication(tmp_path):
-    from fescout.stages.umbrella import _invalidate_published_preparation
+    from fescape.stages.umbrella import _invalidate_published_preparation
 
     out = tmp_path / "d_umbrella"
     out.mkdir()
@@ -388,8 +388,8 @@ def test_single_stage_idempotent_unless_force(stubbed):
 
 
 def test_release_rerun_invalidates_both_methods_and_committor(stubbed):
-    from fescout.stages.umbrella import umbrella_output
-    from fescout.stages.ts import committor_output
+    from fescape.stages.umbrella import umbrella_output
+    from fescape.stages.ts import committor_output
     calls, wd = stubbed
     run_pipeline(_CFG, wd, logger=lambda *a: None)             # swarm
     run_umbrella_pipeline(_CFG, wd, logger=lambda *a: None)    # umbrella

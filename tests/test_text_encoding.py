@@ -11,8 +11,8 @@ def test_unicode_report_and_config_under_ascii_locale(tmp_path):
                       'engine: {mode: mm, mlip: mm}\ncvs:\n'
                       '  - {kind: distance, atoms: [[0, 1]], name: 切断距離}\n', encoding='utf-8')
     code = (
-        'from fescout.render import atomic_write_text\n'
-        'from fescout.config import load_config\n'
+        'from fescape.render import atomic_write_text\n'
+        'from fescape.config import load_config\n'
         f'atomic_write_text({str(report)!r}, "PMF \\u00b1 uncertainty; R\\u2192P")\n'
         f'cfg=load_config({str(config)!r})\n'
         'assert cfg["cvs"][0]["name"] == "\\u5207\\u65ad\\u8ddd\\u96e2"\n')

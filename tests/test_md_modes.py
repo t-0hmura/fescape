@@ -8,8 +8,8 @@ app = pytest.importorskip('openmm.app')
 pytest.importorskip('ase')
 from openmm import unit
 from ase.calculators.calculator import Calculator, all_changes
-from fescout.cv import CVSet, CollectiveVariable
-from fescout.engines.openmm_nnpmm import OpenMMEngine
+from fescape.cv import CVSet, CollectiveVariable
+from fescape.engines.openmm_nnpmm import OpenMMEngine
 
 
 class PairCalculator(Calculator):
@@ -61,7 +61,7 @@ def inputs(tmp_path, monkeypatch):
             return system
 
     monkeypatch.setattr(app, 'AmberPrmtopFile', lambda _: Prm())
-    monkeypatch.setattr('fescout.engines.openmm_nnpmm.build_ase_calculator', lambda *a, **k: PairCalculator())
+    monkeypatch.setattr('fescape.engines.openmm_nnpmm.build_ase_calculator', lambda *a, **k: PairCalculator())
     prm = tmp_path / 'fake.parm7'
     prm.write_text('Mock topology: two carbon particles, PME and one harmonic bond.\n')
     return str(pdb), str(prm)
@@ -109,8 +109,8 @@ def test_modes_pbc_and_short_dynamics(inputs, mode, method, charge, link_mode):
 
 def test_pure_ml_cli_run_without_product_or_mm_topology(inputs, tmp_path):
     pytest.importorskip('openmmml')
-    from fescout.config import load_config
-    from fescout.md import run_md
+    from fescape.config import load_config
+    from fescape.md import run_md
     pdb, _ = inputs
     config = tmp_path/'md.yaml'
     config.write_text(f'reactant: {pdb}\nengine: {{mode: ml, mlip: uma, charge: 0, platform: Reference, timestep_fs: 0.1}}\n')
@@ -123,7 +123,7 @@ def test_pure_ml_cli_run_without_product_or_mm_topology(inputs, tmp_path):
 
 
 def test_pure_ml_requires_total_charge(tmp_path):
-    from fescout.config import load_config
+    from fescape.config import load_config
     p = tmp_path/'md.yaml'
     p.write_text('reactant: input.pdb\nengine: {mode: ml}\n')
     with pytest.raises(ValueError, match='explicit integer engine.charge'):
@@ -162,8 +162,8 @@ def test_npt_uses_live_cell_and_restores_original_particle_state(inputs, mode, m
 
 
 def test_prepared_input_copies_no_mm_system(inputs, tmp_path, monkeypatch):
-    from fescout.stages.prepared import copy_prepared_endpoints
-    from fescout.cvsetup import read_state_ang
+    from fescape.stages.prepared import copy_prepared_endpoints
+    from fescape.cvsetup import read_state_ang
     pdb, _ = inputs
     cfg=dict(topology=pdb, reactant=pdb, product=pdb)
     monkeypatch.setattr(app, 'AmberPrmtopFile', lambda _: pytest.fail('MM topology must not be built'))

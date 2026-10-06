@@ -1,8 +1,8 @@
 import pytest
 import yaml
 
-from fescout.config import load_config
-from fescout.defaults import deep_merge
+from fescape.config import load_config
+from fescape.defaults import deep_merge
 
 
 def _min_cfg(**extra):
@@ -254,7 +254,7 @@ def test_mbar_device_unknown_rejected_at_load(tmp_path):
 
 
 def test_configure_mbar_device_sets_jax_env(monkeypatch):
-    from fescout.fes import _configure_mbar_device
+    from fescape.fes import _configure_mbar_device
     # cpu -> force the CPU platform; preallocation off either way so MBAR coexists with the resident MLIP
     monkeypatch.delenv("JAX_PLATFORM_NAME", raising=False)
     monkeypatch.delenv("XLA_PYTHON_CLIENT_PREALLOCATE", raising=False)
@@ -274,8 +274,8 @@ def test_app_engine_defaults_do_not_shadow_the_library_defaults():
     """defaults.ENGINE_KW is deep-merged into the config and therefore WINS over
     engine_defaults.ENGINE_KW. Restating a literal there once pinned timestep_fs at 1.0 while the engine
     layer declared 0.5, so an unconstrained ML/MM run silently used the wrong timestep."""
-    from fescout.defaults import ENGINE_KW as APP
-    from fescout.engine_defaults import ENGINE_KW as LIB
+    from fescape.defaults import ENGINE_KW as APP
+    from fescape.engine_defaults import ENGINE_KW as LIB
     for key, value in APP.items():
         assert key in LIB, f"{key} is surfaced by the app layer but unknown to the engine layer"
         assert value == LIB[key], f"{key}: app default {value!r} shadows engine default {LIB[key]!r}"
@@ -285,7 +285,7 @@ def test_mlmm_engine_defaults_are_constraint_free():
     """A holonomic constraint inside the ML region cannot be overcome by the MLIP, so the SOLUTE ships
     unconstrained — and unconstrained X-H needs a sub-femtosecond timestep. Bulk water stays rigid
     (OPC/TIP3P are parameterized as rigid models); waters inside ml_region are freed at build time."""
-    from fescout.engine_defaults import ENGINE_KW as LIB
+    from fescape.engine_defaults import ENGINE_KW as LIB
     assert LIB["constraints"] == "None"
     assert LIB["rigid_water"] is True
     assert LIB["timestep_fs"] <= 0.5
@@ -295,7 +295,7 @@ def test_ml_region_union_is_sorted_deduplicated_and_spans_endpoints(monkeypatch,
     """A coordinate-based ml_region resolved from the reactant alone leaves out anything that only comes
     into contact later; the union keeps the set fixed AND complete. Sorting matters because the ONIOM model
     system is a parmed slice in topology order."""
-    import fescout.config as C
+    import fescape.config as C
     r, p = tmp_path / "r.rst7", tmp_path / "p.rst7"
     r.write_text(""); p.write_text("")
     seen = {}
@@ -303,7 +303,7 @@ def test_ml_region_union_is_sorted_deduplicated_and_spans_endpoints(monkeypatch,
     def fake_resolve(spec, topo, coords=None):
         seen[coords] = True
         return [7, 3, 1] if coords == str(r) else [9, 3]      # deliberately unsorted, overlapping
-    monkeypatch.setattr("fescout.cvsetup.resolve_ml_atoms", fake_resolve)
+    monkeypatch.setattr("fescape.cvsetup.resolve_ml_atoms", fake_resolve)
 
     cfg = {"ml_region": {"within": 4.0, "of": {"resname": ["LIG"]}}, "topology": "t.parm7",
            "reactant": str(r), "product": str(p)}
@@ -315,13 +315,13 @@ def test_ml_region_union_is_sorted_deduplicated_and_spans_endpoints(monkeypatch,
 
 def test_ml_region_non_coordinate_selector_uses_reactant_only(monkeypatch, tmp_path):
     """resname/amber_mask/list selectors do not depend on geometry — resolving them twice is wasted work."""
-    import fescout.config as C
+    import fescape.config as C
     calls = []
 
     def fake_resolve(spec, topo, coords=None):
         calls.append(coords)
         return [5, 2]
-    monkeypatch.setattr("fescout.cvsetup.resolve_ml_atoms", fake_resolve)
+    monkeypatch.setattr("fescape.cvsetup.resolve_ml_atoms", fake_resolve)
     cfg = {"ml_region": {"resname": ["SAM"]}, "topology": "t.parm7",
            "reactant": "r.rst7", "product": "p.rst7"}
     assert C._resolve_ml_region_union(cfg) == [2, 5]

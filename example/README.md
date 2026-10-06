@@ -6,10 +6,10 @@ Illustrative `system.yaml` configs for the three ways an ML region is usually de
 sampling counts. Each runs the same way:
 
 ```bash
-fescout umbrella -c <example>.yaml   # PMF along the fixed reaction coordinate -> TS
-fescout string   -c <example>.yaml   # SMwST-optimized path -> PMF -> TS
-fescout ts       -c <example>.yaml   # committor (pB) validation of the extracted TS
-# or: fescout run -c <example>.yaml   (full pipeline, idempotent, resumable with --from/--to)
+fescape umbrella -c <example>.yaml   # PMF along the fixed reaction coordinate -> TS
+fescape string   -c <example>.yaml   # SMwST-optimized path -> PMF -> TS
+fescape ts       -c <example>.yaml   # committor (pB) validation of the extracted TS
+# or: fescape run -c <example>.yaml   (full pipeline, idempotent, resumable with --from/--to)
 ```
 
 | file | ML region | shows |

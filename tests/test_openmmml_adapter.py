@@ -12,7 +12,7 @@ from ase import Atoms
 from ase.calculators.calculator import Calculator, all_changes
 from ase import units as ase_units
 
-from fescout.openmmml_adapter import (
+from fescape.openmmml_adapter import (
     _ASECallback, _native_reasons, create_mixed_system, create_ml_system,
 )
 

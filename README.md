@@ -1,6 +1,6 @@
-# FEScout
+# FEScape
 
-**F**ree **E**nergy **S**urface **C**alculation via string **O**ptimization, **U**mbrella sampling, and **T**S validation.
+Molecular dynamics and reaction free-energy sampling with MM, ML, and ML/MM Hamiltonians.
 
 Free-energy sampling and unbiased molecular dynamics with **MM**, **ML**, or **ML/MM** Hamiltonians.
 `string` optimizes a path with swarms of trajectories; `umbrella` samples a fixed path. Both use
@@ -52,7 +52,7 @@ Reactive ML dynamics defaults to 0.5 fs and Langevin friction 1 ps⁻¹. Validat
 for the chosen potential and system.
 
 For ML-only sampling, `md.preparation: auto` imports prepared endpoints without MM preparation.
-Use `fescout md` to minimize/equilibrate them with ML. MM and ML/MM default to MM endpoint prep;
+Use `fescape md` to minimize/equilibrate them with ML. MM and ML/MM default to MM endpoint prep;
 only ML/MM holds the reactive region during that prep. `md.preparation: input` accepts prepared
 endpoints for any mode.
 
@@ -69,7 +69,7 @@ engine:
 ```
 
 ```bash
-fescout md -c md.yaml -w md_run --steps 10000 --minimize
+fescape md -c md.yaml -w md_run --steps 10000 --minimize
 ```
 
 `md` accepts omitted product/CVs and writes a trajectory, final restart and model provenance.
@@ -83,9 +83,9 @@ structures at `record_stride`, and leave costly energy readback off unless `ener
 
 | command | what it does |
 |---|---|
-| `fescout string`   | SMwST optimizes the path, then umbrella/MBAR → PMF + TS. Optional `intermediates:` give an initial path through several structures (multi-step); `--phase prepare/window/collect` supports scheduler arrays. |
-| `fescout umbrella`  | PMF along a **fixed** reaction coordinate you define in CV space. `--phase prepare/window/collect` supports one scheduler-array task per window; default `full` is unchanged. |
-| `fescout ts` | Pointwise committor estimates, confidence intervals and censoring diagnostics for candidate structures; `n_shot_points>1` samples a distribution. |
+| `fescape string`   | SMwST optimizes the path, then umbrella/MBAR → PMF + TS. Optional `intermediates:` give an initial path through several structures (multi-step); `--phase prepare/window/collect` supports scheduler arrays. |
+| `fescape umbrella`  | PMF along a **fixed** reaction coordinate you define in CV space. `--phase prepare/window/collect` supports one scheduler-array task per window; default `full` is unchanged. |
+| `fescape ts` | Pointwise committor estimates, confidence intervals and censoring diagnostics for candidate structures; `n_shot_points>1` samples a distribution. |
 
 See `docs/DESIGN.md`. The MM prep and the FES methods both run on OpenMM, with the SMwST / umbrella-MBAR /
 committor algorithms built in.
@@ -99,7 +99,7 @@ committor algorithms built in.
 
 ## From a PDB (system prep — the user's responsibility)
 
-fescout starts from an **MD-ready** system; building it is upstream (fescout does **not** build boxes or
+fescape starts from an **MD-ready** system; building it is upstream (fescape does **not** build boxes or
 parameterize). The typical route from a raw PDB:
 
 1. **Parameterize + solvate** the reactant complex (e.g. with AmberTools `tleap`, or the `mdflow a_top`
@@ -111,61 +111,65 @@ parameterize). The typical route from a raw PDB:
 3. **Pick the reaction coordinate**: the CV atom pairs whose distance changes most between R and P (a
    forming bond shrinks, a breaking bond grows) and the ML region (the reactive atoms treated by the MLIP).
 
-Then hand `complex.parm7`, `reactant.rst7`, `product.rst7` to fescout.
+Then hand `complex.parm7`, `reactant.rst7`, `product.rst7` to fescape.
 
 ## Install
 
-fescout runs in a conda env carrying OpenMM + an ML backend. MACE and UMA need incompatible dependency
-stacks (mace-torch pins e3nn 0.4.4; fairchem/UMA needs e3nn ≥ 0.5), so they can't share an env; ORB has no
-e3nn dependency and rides either. **Two envs cover all three backends:**
+FEScape requires Python 3.12 or later. Use a separate environment for each ML backend:
 
-- `environment.yml` — **MACE + ORB** (e3nn 0.4.4)
-- `environment-uma.yml` — **UMA + ORB** (e3nn 0.6; UMA weights need a HuggingFace token)
+- `environment.yml` — **MACE** (its required e3nn version).
+- `environment-uma.yml` — **UMA** (FAIR-Chem's supported NumPy/PyTorch versions; UMA weights need a HuggingFace token).
+- `environment-orb.yml` — **ORB** (its required nvalchemi-toolkit-ops version).
+
+MACE and UMA require different e3nn versions. Current UMA and ORB releases also require incompatible
+nvalchemi-toolkit-ops versions. These files install the current supported dependencies through pip;
+the backend's dependency constraints determine which transitive versions can coexist.
 
 A pure-`mm` run works in either. Pick one, then:
 
 ```bash
-conda env create -f environment.yml     # (or environment-uma.yml)
-# in a clone, fescout is installed editable by the env; otherwise:
+conda env create -f environment.yml     # or environment-uma.yml / environment-orb.yml
+# in a clone, fescape is installed editable by the env; otherwise:
 pip install -e ".[md]"
 ```
 
-For a pip-based NVIDIA GPU environment, install OpenMM's CUDA platform explicitly, for example
-`pip install "openmm[cuda12]>=8.6.1"`. The plain OpenMM wheel provides OpenCL, CPU and Reference;
-the CUDA platform is an optional upstream package. Choose a CUDA version supported by your driver
-and verify it with `python -m openmm.testInstallation`.
+The environment files select OpenMM's CUDA 13 plugin, matching the current PyTorch GPU stack.
+Check that your NVIDIA driver supports that stack. For a CPU installation, use
+`pip install ".[md]"`; for a different supported CUDA stack, install OpenMM's matching CUDA extra.
+The plain OpenMM wheel provides OpenCL, CPU and Reference. Verify the chosen platform with
+`python -m openmm.testInstallation`.
 
 ## Usage
 
 ```bash
-fescout init -o system.yaml       # write a template config (shows reaction_path / committor blocks)
+fescape init -o system.yaml       # write a template config (shows reaction_path / committor blocks)
 # edit system.yaml: topology/reactant/product, ml_region, cvs, md/engine/...
 
-fescout string   -c system.yaml   # MM prep -> SMwST -> umbrella/MBAR -> PMF + TS
-fescout umbrella -c system.yaml   # MM prep -> umbrella along your fixed reaction coordinate -> PMF + TS
-fescout ts       -c system.yaml   # committor (pB) validation of the TS from string/umbrella
+fescape string   -c system.yaml   # MM prep -> SMwST -> umbrella/MBAR -> PMF + TS
+fescape umbrella -c system.yaml   # MM prep -> umbrella along your fixed reaction coordinate -> PMF + TS
+fescape ts       -c system.yaml   # committor (pB) validation of the TS from string/umbrella
 
-fescout status -c system.yaml     # per-stage completion (fingerprint-aware: stale stages read pending)
-fescout run -c system.yaml        # full pipeline (idempotent; resume with --from/--to string/...)
+fescape status -c system.yaml     # per-stage completion (fingerprint-aware: stale stages read pending)
+fescape run -c system.yaml        # full pipeline (idempotent; resume with --from/--to string/...)
 ```
 
 FES pipeline commands are **restart-safe** and **idempotent**: a stage is re-run only if its output is missing or
 its fingerprint (the config that affects it + its inputs + its upstream stage) changed. So editing
 `fes.window_steps`, a CV, an endpoint, or the topology automatically invalidates that stage and everything
 downstream — including the other FES method and the committor, which share the MM prep. Per-stage commands
-(`fescout minimize/equilibrate/release/swarm`) run one stage each and are idempotent unless `--force`.
+(`fescape minimize/equilibrate/release/swarm`) run one stage each and are idempotent unless `--force`.
 
 For scheduler arrays, split either method into one serial preparation, independent zero-based window
 tasks, and one collection pass. For `string`, preparation includes the SMwST path optimization:
 
 ```bash
-fescout umbrella -c system.yaml -w run --phase prepare
-fescout umbrella -c system.yaml -w run --phase window --window "$WINDOW_INDEX"
-fescout umbrella -c system.yaml -w run --phase collect
+fescape umbrella -c system.yaml -w run --phase prepare
+fescape umbrella -c system.yaml -w run --phase window --window "$WINDOW_INDEX"
+fescape umbrella -c system.yaml -w run --phase collect
 
-fescout string -c system.yaml -w run --phase prepare
-fescout string -c system.yaml -w run --phase window --window "$WINDOW_INDEX"
-fescout string -c system.yaml -w run --phase collect
+fescape string -c system.yaml -w run --phase prepare
+fescape string -c system.yaml -w run --phase window --window "$WINDOW_INDEX"
+fescape string -c system.yaml -w run --phase collect
 ```
 
 Each array task must receive exactly one scheduler-visible GPU through `CUDA_VISIBLE_DEVICES` or
@@ -189,7 +193,7 @@ Stages write next to the config. The headline number is the **PMF barrier** prin
 | `d_swarm/` (string) · `d_umbrella/` (umbrella) | `fes.npz` (PMF `F_s` + `dF_s`, CV grid), `pmf.png`/`fes_2d.png`, and the extracted TS `ts_1.rst7 …` (one per barrier) + `ts_meta.json` |
 | `d_committor/committor.json` (`ts`) | committor **pB** per near-barrier frame; with Wilson intervals, completed/censored counts and ensemble heterogeneity; an average pB of 0.5 alone does not establish a transition-state ensemble |
 
-`fescout status -c system.yaml` prints per-stage completion. **All FES numbers are only as converged as the
+`fescape status -c system.yaml` prints per-stage completion. **All FES numbers are only as converged as the
 sampling** (`fes.window_steps`, `smwst.n_iterations`, `swarm.n_swarm`); the smoke-sized defaults are for a
 functional check, not a publishable ΔG‡.
 
@@ -220,12 +224,12 @@ functional check, not a publishable ΔG‡.
 | `committor.basin_R/basin_P` | `ts`: CV-space basin predicates + `n_shots` / `n_shot_points` / `max_steps` |
 
 The `engine`/`smwst`/`swarm`/`fes` blocks are the engine's own parameters; `md.*`, `reaction_path`,
-`committor`, `intermediates` are fescout's. The MBAR analysis temperature follows `engine.temperature_K`.
+`committor`, `intermediates` are fescape's. The MBAR analysis temperature follows `engine.temperature_K`.
 
 ### Backends
 
 Every ML backend is built as an energy+forces ASE calculator and driven inside the periodic OpenMM box
-through fescout's own per-step `openmm.PythonForce`. The model families are the **OMol25-domain** foundation MLIPs, so a
+through fescape's own per-step `openmm.PythonForce`. The model families are the **OMol25-domain** foundation MLIPs, so a
 charged active site (e.g. the −2 chorismate or +1 SAM) is *in domain* — set `engine.charge`/`engine.spin`
 to the ML region's total charge and multiplicity (the model reads them each step via `atoms.info`).
 
@@ -243,7 +247,7 @@ upstream link-H mechanical embedding. Both support fixed/scaled links; mechanica
 - **`precision`** (MLIP model precision): `auto` \| `fp32` \| `fp64`. **`auto` = `fp32` for every backend.**
   The per-step cost is dominated by the MLIP forward (profiling: the PythonForce bridge + MM box is only ~5–9 %
   of a step), and **fp32 runs the forward ~1.6× (MACE-OMOL) to ~2.3× (ORB) faster** than fp64 with negligible
-  force error (measured: MACE 0.002 %, ORB 0.045 % of the max force). fescout does no finite-difference Hessian
+  force error (measured: MACE 0.002 %, ORB 0.045 % of the max force). fescape does no finite-difference Hessian
   (the reason `pdb2reaction` keeps MACE/ORB at fp64), so fp32 is the right MD default here. Pass
   `engine.precision: fp64` for the higher-precision forward. Either way **keep `engine.md_precision: auto`
   (= double)** — the model dtype and the OpenMM integrator precision are orthogonal (double integration keeps
@@ -257,7 +261,7 @@ upstream link-H mechanical embedding. Both support fixed/scaled links; mechanica
 
 ### ML region
 
-`ml_region` is the set of atoms the MLIP treats. Give it explicit 0-based indices, or let fescout resolve a
+`ml_region` is the set of atoms the MLIP treats. Give it explicit 0-based indices, or let fescape resolve a
 selector against the topology and endpoint geometries (their fixed sorted union):
 
 | `ml_region` | selects |
@@ -291,11 +295,11 @@ on some old-driver nodes the MM-prep `minimize` can still PTX-fail *through* the
 |---|---|---|---|
 | new-driver GPU | driver CUDA ≥ toolkit (e.g. RTX 3070 Ti / 595, H100) | CUDA | `platform: auto` |
 | old-driver GPU | RTX 3090 / driver 12.7 vs a CUDA-12.9 stack | OpenCL | **pin `platform: OpenCL`** (auto-fallback may not catch the minimize kernel); `md_precision: auto` (= double) |
-| Blackwell (sm 120) | RTX 5080 | CUDA if driver ≥ 12.9 **and** a torch build with sm 120 kernels (else "no kernel image" — fescout warns) | `platform: auto` |
+| Blackwell (sm 120) | RTX 5080 | CUDA if driver ≥ 12.9 **and** a torch build with sm 120 kernels (else "no kernel image" — fescape warns) | `platform: auto` |
 | no GPU / laptop | — | CPU | defaults fall to CPU; to force CPU on a GPU box set `engine: {platform: CPU, device: cpu}` |
 
 Keep `engine.md_precision: auto` (= `double` for an ML/MM run): mixed/single OpenMM precision NaNs the
-ML/MM MD. fescout is idempotent, so if a stage is interrupted (e.g. a transient OpenCL crash) just re-run —
+ML/MM MD. fescape is idempotent, so if a stage is interrupted (e.g. a transient OpenCL crash) just re-run —
 completed stages are skipped by the fingerprint manifest.
 
 MLIP dynamics use the selected accelerator. MBAR/PMF uses CPU by default (`fes.mbar_device: auto`) because
@@ -323,9 +327,9 @@ alone proves a transition-state ensemble.
 The full-enzyme [eSEN-omol study by Gao et al.](https://arxiv.org/html/2609.09293v1) motivates
 pure-ML periodic sampling and window-specific bias strengths. Its production model is eSEN-omol,
 not a pinned UMA checkpoint. It uses umbrella/BayesWHAM and enhanced sampling, without committor
-validation. FEScout retains decorrelation-aware MBAR and overlap checks. Long-range behavior
+validation. FEScape retains decorrelation-aware MBAR and overlap checks. Long-range behavior
 reported for its tested liquids does not establish validity for every ML/MM partition or charge state.
 
 ## License
 
-MIT. The OpenMM-ML backport retains its upstream license and [source provenance](src/fescout/_vendor/openmmml/PROVENANCE.md).
+MIT. The OpenMM-ML backport retains its upstream license and [source provenance](src/fescape/_vendor/openmmml/PROVENANCE.md).

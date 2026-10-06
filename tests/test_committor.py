@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from fescout.committor import in_basin
+from fescape.committor import in_basin
 
 
 def test_in_basin_single_condition():
@@ -28,18 +28,18 @@ def test_in_basin_bad_op_raises():
 
 
 def test_shoot_committor_rejects_nonpositive_check_every():
-    # validated before any engine use, so no swarmfes needed
-    from fescout.committor import shoot_committor
+    # validated before any engine use, so no fescape needed
+    from fescape.committor import shoot_committor
     with pytest.raises(ValueError):
         shoot_committor(None, None, None, {}, {}, n_shots=1, max_steps=10, check_every=0,
                         logger=lambda *_: None)
 
 
 def test_shoot_committor_rejects_overlapping_basins():
-    pytest.importorskip('fescout')
-    from fescout.cv import CollectiveVariable, CVSet
-    from fescout.engines.mock import MockEngine, double_well
-    from fescout.committor import shoot_committor
+    pytest.importorskip('fescape')
+    from fescape.cv import CollectiveVariable, CVSet
+    from fescape.engines.mock import MockEngine, double_well
+    from fescape.committor import shoot_committor
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
     eng = MockEngine(cvset, potential=double_well(4.0), z0=np.array([0.0]), dt=5e-3)
     bR = {"cv": "x", "op": "<", "val": 0.5}     # overlap with bP on (-0.5, 0.5)
@@ -50,10 +50,10 @@ def test_shoot_committor_rejects_overlapping_basins():
 
 
 def test_shoot_commits_to_starting_basin():
-    pytest.importorskip('fescout')
-    from fescout.cv import CollectiveVariable, CVSet
-    from fescout.engines.mock import MockEngine, double_well
-    from fescout.committor import shoot_committor
+    pytest.importorskip('fescape')
+    from fescape.cv import CollectiveVariable, CVSet
+    from fescape.engines.mock import MockEngine, double_well
+    from fescape.committor import shoot_committor
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
     eng = MockEngine(cvset, potential=double_well(5.0), z0=np.array([1.0]), dt=5e-3)
     bR = {"cv": "x", "op": "<", "val": -0.8}
@@ -64,10 +64,10 @@ def test_shoot_commits_to_starting_basin():
 
 
 def test_committor_balanced_at_symmetric_barrier():
-    pytest.importorskip('fescout')
-    from fescout.cv import CollectiveVariable, CVSet
-    from fescout.engines.mock import MockEngine, double_well
-    from fescout.committor import shoot_committor
+    pytest.importorskip('fescape')
+    from fescape.cv import CollectiveVariable, CVSet
+    from fescape.engines.mock import MockEngine, double_well
+    from fescape.committor import shoot_committor
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
     eng = MockEngine(cvset, potential=double_well(4.0), z0=np.array([0.0]), dt=5e-3)
     bR = {"cv": "x", "op": "<", "val": -0.8}
@@ -79,10 +79,10 @@ def test_committor_balanced_at_symmetric_barrier():
 
 
 def test_committor_distribution_spans_basins():
-    pytest.importorskip('fescout')
-    from fescout.cv import CollectiveVariable, CVSet
-    from fescout.engines.mock import MockEngine, double_well
-    from fescout.committor import committor_distribution
+    pytest.importorskip('fescape')
+    from fescape.cv import CollectiveVariable, CVSet
+    from fescape.engines.mock import MockEngine, double_well
+    from fescape.committor import committor_distribution
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
     eng = MockEngine(cvset, potential=double_well(4.0), dt=5e-3)
     bR = {"cv": "x", "op": "<", "val": -0.8}
@@ -138,7 +138,7 @@ class _ScriptedEngine:
 
 def _scripted_distribution(engine, points, n_shots):
     from types import SimpleNamespace
-    from fescout.committor import committor_distribution
+    from fescape.committor import committor_distribution
 
     return committor_distribution(
         engine, SimpleNamespace(names=["x"]), points,

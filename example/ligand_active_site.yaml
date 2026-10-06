@@ -4,9 +4,9 @@
 # molecule is the ML region and NO covalent bond crosses the ML/MM boundary (no link-H needed). `{ligand:
 # true}` auto-selects it as the one residue that is not a standard amino acid / ion / water.
 #
-#   fescout umbrella -c ligand_active_site.yaml   # PMF along the fixed reaction coordinate + TS
-#   fescout string   -c ligand_active_site.yaml   # SMwST-optimized path + PMF + TS
-#   fescout ts       -c ligand_active_site.yaml   # committor (pB) validation of the extracted TS
+#   fescape umbrella -c ligand_active_site.yaml   # PMF along the fixed reaction coordinate + TS
+#   fescape string   -c ligand_active_site.yaml   # SMwST-optimized path + PMF + TS
+#   fescape ts       -c ligand_active_site.yaml   # committor (pB) validation of the extracted TS
 
 topology: complex.parm7        # MD-ready AMBER topology (protein FF + ligand GAFF2 + periodic water box)
 reactant: reactant.rst7        # equilibrated reactant coordinates (same topology)

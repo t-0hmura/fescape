@@ -1,0 +1,9 @@
+# ORB environment. Its nvalchemi-toolkit-ops constraint differs from FAIR-Chem's.
+name: fescape-orb
+channels: [conda-forge]
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - openmm[cuda13]>=8.6.1
+      - -e .[md,orb]

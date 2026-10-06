@@ -4,7 +4,7 @@ from itertools import product
 import numpy as np
 import pytest
 
-from fescout.geometry import MoleculeGraph, coimage_selection, minimum_image, whole_molecules
+from fescape.geometry import MoleculeGraph, coimage_selection, minimum_image, whole_molecules
 
 
 CELLS = [np.diag([10.0, 12.0, 14.0]),

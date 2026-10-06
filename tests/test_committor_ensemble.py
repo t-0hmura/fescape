@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from scipy.stats import binomtest
 
-from fescout import committor
+from fescape import committor
 
 
 def _point(n_P, n_shots, *, weight=1.0, n_uncommitted=0):

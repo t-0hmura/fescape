@@ -2,45 +2,59 @@ name: CI
 on: [push, pull_request]
 
 jobs:
-  # Thin job: fescout's orchestration / config / CV / box-math layer imports OpenMM, parmed and the MLIP
-  # stack lazily (only inside the stage/engine functions the tests stub out), so most of the suite runs on a
-  # CPU runner with no MD/ML stack. Install fescout WITHOUT deps (openmm/parmed/pymbar are conda-only), then
-  # add the thin libraries the importable path needs.
+  # Core installation exercises the CLI and sampling logic without the optional MD/ML stack.
   thin:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.12", "3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.0.0
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install (fescout core, no MD/ML deps)
+      - name: Install core
         run: |
           python -m pip install --upgrade pip
-          pip install --no-deps -e .
-          pip install numpy scipy click pyyaml pytest
+          python -m pip install ".[dev]"
       - name: Test (thin — MD/ML paths skip)
         run: pytest -q
 
-  # Conda job: adds OpenMM + parmed + ASE + pymbar (conda-only) so the ML/MM engine CORE is exercised on
-  # CPU without a GPU/MLIP — carve_mm_system, the link-H force redistribution (finite-difference against a
-  # plain Lennard-Jones ASE calculator), and the parmed/pymbar-gated tests. The MACE/UMA/ORB backend smokes
-  # still skip (no MLIP weights on the runner).
+  # Stable OpenMM-ML exercises the bundled mechanical-embedding adapter on CPU.
   conda:
     runs-on: ubuntu-latest
     defaults:
       run:
         shell: bash -el {0}
     steps:
-      - uses: actions/checkout@v4
-      - uses: mamba-org/setup-micromamba@v1
+      - uses: actions/checkout@v7.0.1
+      - uses: mamba-org/setup-micromamba@v3.2.1
         with:
-          environment-name: fescout-ci
+          environment-name: fescape-ci
           create-args: >-
-            python=3.12 openmm parmed ase pymbar numpy scipy click pyyaml pytest
-      - name: Install fescout (no deps; the stack is from conda)
-        run: pip install --no-deps -e .
+            python=3.12 pip
+      - name: Install fescape and current MD dependencies
+        run: python -m pip install ".[dev,md]"
       - name: Test (engine core on CPU — carve_mm_system + link-H FD)
         run: pytest -q
+
+  distribution:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Build and check distributions
+        run: |
+          python -m pip install "build>=1.6.1" "twine>=7.0.0"
+          python -m build
+          python -m twine check --strict dist/*
+      - name: Install wheel and check CLI
+        run: |
+          python -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          fescape --version
+          fescape --help
+          fescape init -o system.yaml
+          python -c "import fescape; from importlib.metadata import version; assert fescape.__version__ == version('fescape')"

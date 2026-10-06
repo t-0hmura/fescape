@@ -1,11 +1,11 @@
-"""CPU/CI logic tests for the ML/MM engine boundary + link-atom helpers (fescout.mlmm).
+"""CPU/CI logic tests for the ML/MM engine boundary + link-atom helpers (fescape.mlmm).
 
 These need no OpenMM / ASE / ML stack: ``find_boundary_bonds`` runs on a duck-typed topology and
 ``_validate_charge_spin`` is pure arithmetic. The g-factor + the finite-difference force check that actually
 validate the link-H redistribution live in tests/test_backend_smoke.py (they need ASE / a real MLIP)."""
 import pytest
 
-from fescout.mlmm import (
+from fescape.mlmm import (
     find_boundary_bonds,
     _require_finite_component,
     _require_openmm_force_range,
@@ -109,7 +109,7 @@ def test_require_openmm_force_range_names_global_particle_and_axis():
 
 def test_g_factor_scaled_placement():
     pytest.importorskip("ase")   # covalent radii table; not installed in the thin CI env
-    from fescout.mlmm import _g_factor
+    from fescape.mlmm import _g_factor
     # g = (CR(ML)+CR(H)) / (CR(ML)+CR(MM)); places r_H between r_ML (g->0) and r_MM (g->1).
     g_cc = _g_factor(6, 6)                      # C-C boundary
     assert 0.0 < g_cc < 1.0
@@ -121,7 +121,7 @@ def test_g_factor_scaled_placement():
 
 def test_carve_mm_system_removes_ml_internal_keeps_boundary():
     mm = pytest.importorskip("openmm")
-    from fescout.mlmm import carve_mm_system
+    from fescape.mlmm import carve_mm_system
     system = mm.System()
     for _ in range(4):
         system.addParticle(12.0)
@@ -150,7 +150,7 @@ def test_carve_excludes_all_ml_pairs_independent_of_starting_geometry():
     separate would lose their interaction, while initially-far pairs that approach would be double counted.
     """
     mm = pytest.importorskip("openmm")
-    from fescout.mlmm import carve_mm_system
+    from fescape.mlmm import carve_mm_system
     system = mm.System()
     for _ in range(3):
         system.addParticle(12.0)
@@ -167,7 +167,7 @@ def test_carve_excludes_all_ml_pairs_independent_of_starting_geometry():
 def test_carve_preserves_existing_exception_periodic_policy():
     """Adding ML exclusions must not change how unrelated MM 1-4 exceptions cross the box."""
     mm = pytest.importorskip("openmm")
-    from fescout.mlmm import carve_mm_system
+    from fescape.mlmm import carve_mm_system
 
     system = mm.System()
     for _ in range(3):
@@ -195,7 +195,7 @@ def test_link_h_force_redistribution_fd_with_stub_calc():
     import numpy as np
     from ase.calculators.lj import LennardJones
     from openmm import unit
-    from fescout.mlmm import build_ml_force, find_boundary_bonds
+    from fescape.mlmm import build_ml_force, find_boundary_bonds
 
     top = app.Topology()
     res = top.addResidue("ETH", top.addChain())
@@ -301,7 +301,7 @@ def test_oniom_energy_is_ml_minus_mm_model(tmp_path):
     import numpy as np
     from ase.calculators.lj import LennardJones
     from openmm import unit
-    from fescout.mlmm import build_ml_force, build_oniom_force, mm_app_nocutoff
+    from fescape.mlmm import build_ml_force, build_oniom_force, mm_app_nocutoff
     import parmed as pmd
 
     top, pos, prm = _ethane_oniom_fixture(tmp_path)
@@ -350,8 +350,8 @@ def test_symbolic_oniom_matches_literal_reference_energy_and_forces(tmp_path, pe
     import numpy as np
     from ase.calculators.lj import LennardJones
     from openmm import unit
-    from fescout.mlmm import build_oniom_force, mm_app_nocutoff
-    from fescout.openmmml_adapter import create_mixed_system
+    from fescape.mlmm import build_oniom_force, mm_app_nocutoff
+    from fescape.openmmml_adapter import create_mixed_system
 
     top, pos, prm = _ethane_oniom_fixture(tmp_path)
     ML = [0, 2, 3, 4]
@@ -421,7 +421,7 @@ def test_oniom_high_model_stays_vacuum_when_real_system_is_periodic(tmp_path):
     import numpy as np
     from ase.calculators.calculator import Calculator, all_changes
     from openmm import unit
-    from fescout.mlmm import build_oniom_force
+    from fescape.mlmm import build_oniom_force
 
     class RecordingCalculator(Calculator):
         implemented_properties = ["energy", "forces"]
@@ -464,7 +464,7 @@ def test_oniom_force_matches_finite_difference(tmp_path):
     import numpy as np
     from ase.calculators.lj import LennardJones
     from openmm import unit
-    from fescout.mlmm import build_oniom_force
+    from fescape.mlmm import build_oniom_force
 
     top, pos, prm = _ethane_oniom_fixture(tmp_path)
     ML = [0, 2, 3, 4]
@@ -473,7 +473,7 @@ def test_oniom_force_matches_finite_difference(tmp_path):
         system.addParticle(12.0)
     correction = build_oniom_force(top, ML, LennardJones(), prm, charge=0, spin=1)
     assert correction.getForceGroup() == 31
-    assert correction.getName() == "FEScout ONIOM correction"
+    assert correction.getName() == "FEScape ONIOM correction"
     assert not correction.usesPeriodicBoundaryConditions()  # this fixture has no cell
     system.addForce(correction)
     ctx = mm.Context(system, mm.VerletIntegrator(1 * unit.femtoseconds),

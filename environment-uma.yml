@@ -1,31 +1,10 @@
-# Conda environment for the UMA + ORB backends (separate from the MACE env: fairchem-core requires
-# e3nn>=0.5 while mace-torch hard-pins e3nn==0.4.4, so MACE and UMA cannot share one env; ORB has no e3nn
-# dependency and rides this env too).
-#   conda env create -f environment-uma.yml && conda activate fescout-uma
-#   # then, for UMA only: accept the model licence on its HuggingFace page and run `hf auth login`
-#   # (or export HF_TOKEN=...) so fairchem can download the UMA weights.
-#
-# OpenMM (with its CUDA 12.9 platform) comes from conda; UMA's torch comes from fairchem via pip. UMA and
-# ORB both run through fescout's own per-step PythonForce. On an old-driver GPU keep engine.platform:
-# auto (it probes and falls back to OpenCL); keep engine.md_precision auto (= double for ML/MM).
-name: fescout-uma
+# UMA environment. FAIR-Chem selects its supported NumPy and PyTorch versions.
+# Accept the UMA model terms and use `hf auth login` before downloading weights.
+name: fescape-uma
 channels: [conda-forge]
 dependencies:
   - python=3.12
-  - cuda-version=12.9
-  - openmm>=8.6.1
-  - pymbar=4.*
-  - parmed=4.*
-  - ase=3.*
-  - netcdf4                    # AMBER-NetCDF trajectory recorder (else parmed's slow scipy fallback)
-  - numpy>=1.23
-  - scipy>=1.9
-  - click>=8.1
-  - pyyaml>=6.0
-  - matplotlib-base>=3.6
   - pip
   - pip:
-      - fairchem-core>=2.0      # UMA backend; pulls its own torch + e3nn 0.6
-      - orb-models              # ORB backend; no e3nn dep, co-installs with the e3nn-0.6 fairchem stack
-      - openmmml>=1.7
-      - -e .                    # fescout
+      - openmm[cuda13]>=8.6.1
+      - -e .[md,uma]

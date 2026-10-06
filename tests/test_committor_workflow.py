@@ -8,7 +8,7 @@ from click.testing import CliRunner
 
 
 def test_ambiguous_method_requires_explicit_source(tmp_path):
-    from fescout.stages.ts import _locate_ts
+    from fescape.stages.ts import _locate_ts
     for name in ('d_umbrella', 'd_swarm'):
         path = tmp_path / name
         path.mkdir()
@@ -20,7 +20,7 @@ def test_ambiguous_method_requires_explicit_source(tmp_path):
 
 
 def test_committor_alias_has_same_planning_options():
-    from fescout.cli import main
+    from fescape.cli import main
     for command in ('ts', 'committor'):
         result = CliRunner().invoke(main, [command, '--help'])
         assert result.exit_code == 0
@@ -28,10 +28,10 @@ def test_committor_alias_has_same_planning_options():
 
 
 def test_plan_does_not_construct_engine(tmp_path, monkeypatch):
-    from fescout import cvsetup
-    from fescout.stages import ts
-    from fescout.engines.openmm_nnpmm import OpenMMEngine
-    from fescout.cv import CVSet, CollectiveVariable
+    from fescape import cvsetup
+    from fescape.stages import ts
+    from fescape.engines.openmm_nnpmm import OpenMMEngine
+    from fescape.cv import CVSet, CollectiveVariable
     path = tmp_path / 'd_umbrella'
     path.mkdir()
     (path / 'ts.rst7').write_text('candidate')
@@ -51,7 +51,7 @@ def test_plan_does_not_construct_engine(tmp_path, monkeypatch):
 
 
 def test_committor_fingerprint_changes_with_protocol(tmp_path):
-    from fescout.pipeline import _expected_fp
+    from fescape.pipeline import _expected_fp
     cfg = {'engine': {'mode': 'mm', 'mlip': 'mm'}, 'committor': {'n_shots': 100}}
     first = _expected_fp(cfg, tmp_path, 'committor', {})
     cfg['committor']['n_shots'] = 200
@@ -61,7 +61,7 @@ def test_committor_fingerprint_changes_with_protocol(tmp_path):
 
 
 def test_committor_fingerprint_resolves_explicit_ts_from_config_directory(tmp_path):
-    from fescout.pipeline import _expected_fp
+    from fescape.pipeline import _expected_fp
     ts = tmp_path / 'candidate.rst7'
     ts.write_text('initial structure')
     cfg = {'_root': str(tmp_path), 'engine': {'mode': 'mm', 'mlip': 'mm'},
@@ -73,8 +73,8 @@ def test_committor_fingerprint_resolves_explicit_ts_from_config_directory(tmp_pa
 
 def test_pure_ml_provenance_uses_all_atoms_not_config_subset(tmp_path):
     from dataclasses import asdict
-    from fescout.cvsetup import build_cvset
-    from fescout.stages.ts import _verify_sampling_model, _file_digest
+    from fescape.cvsetup import build_cvset
+    from fescape.stages.ts import _verify_sampling_model, _file_digest
     topology = tmp_path / 'input.pdb'
     topology.write_text('a fixed two-atom topology')
     cvset = build_cvset([{'kind': 'distance', 'atoms': [[0, 1]], 'name': 'x'}])
@@ -89,8 +89,8 @@ def test_pure_ml_provenance_uses_all_atoms_not_config_subset(tmp_path):
 
 
 def test_same_model_path_with_different_contents_is_rejected(tmp_path):
-    from fescout.cvsetup import build_cvset
-    from fescout.stages.ts import _verify_sampling_model, _file_digest
+    from fescape.cvsetup import build_cvset
+    from fescape.stages.ts import _verify_sampling_model, _file_digest
     model = tmp_path / 'model.pt'
     model.write_bytes(b'old model')
     old_hash = _file_digest(model)
@@ -104,7 +104,7 @@ def test_same_model_path_with_different_contents_is_rejected(tmp_path):
 
 
 def test_parallel_collect_checks_and_publishes_contributing_model_identity(tmp_path):
-    from fescout.parallel import _collect_engine_provenance
+    from fescape.parallel import _collect_engine_provenance
     first = {'mode': 'mlmm', 'engine': {'mode': 'mlmm', 'platform': 'CUDA', 'link_mode': 'fixed'},
              'ml_atoms': [0], 'model_sha256': 'same', 'topology_sha256': 'same topology'}
     for i in range(2):
@@ -126,7 +126,7 @@ def test_parallel_collect_checks_and_publishes_contributing_model_identity(tmp_p
 
 
 def test_missing_parallel_provenance_cannot_leave_stale_serial_identity(tmp_path):
-    from fescout.parallel import _collect_engine_provenance
+    from fescape.parallel import _collect_engine_provenance
     (tmp_path / 'engine.json').write_text('{"mode":"old serial run"}')
     _collect_engine_provenance(tmp_path, 2)
     assert not (tmp_path / 'engine.json').exists()

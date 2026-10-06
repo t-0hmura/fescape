@@ -5,10 +5,10 @@ string (z1 = 0) must bend onto it; we assert the middle image moves toward the c
 stays connected and ordered."""
 import numpy as np
 
-from fescout.cv import CollectiveVariable, CVSet
-from fescout.engines.mock import MockEngine, curved_channel, double_well
-from fescout.string import String
-from fescout.smwst import SMwSTRunner
+from fescape.cv import CollectiveVariable, CVSet
+from fescape.engines.mock import MockEngine, curved_channel, double_well
+from fescape.string import String
+from fescape.smwst import SMwSTRunner
 
 
 import pytest
@@ -68,7 +68,7 @@ def test_steered_initialization_minimizes_only_the_start(monkeypatch):
 
 
 def test_seed_placement_gate_detects_a_basin_collapsed_barrier_image(tmp_path):
-    from fescout.stages.umbrella import _validate_seed_placement
+    from fescape.stages.umbrella import _validate_seed_placement
 
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
     centers = np.linspace(-1.0, 1.0, 5).reshape(-1, 1)
@@ -186,7 +186,7 @@ def test_endpoints_fixed_and_arc_finite():
 
 
 def test_one_cv_runner_still_initializes_for_umbrella():
-    """`fescout umbrella` builds an SMwSTRunner purely to seed its windows by chained restrained
+    """`fescape umbrella` builds an SMwSTRunner purely to seed its windows by chained restrained
     equilibration and never iterates, so a single-CV umbrella must keep working. Only run() is refused."""
     cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="x")])
     engine = MockEngine(cvset, z0=np.array([-1.0]))
@@ -211,13 +211,13 @@ def test_zero_iterations_is_refused():
 
 
 def test_all_rejected_swarm_cannot_establish_convergence(monkeypatch):
-    from fescout.swarm import SwarmResult
+    from fescape.swarm import SwarmResult
     cvset = _cvset()
     engine = MockEngine(cvset, z0=np.array([-1., 0.]))
     string = String.linear(np.array([-1., 0.]), np.array([1., 0.]), 4)
     runner = SMwSTRunner(engine, cvset, string, k=10.)
     runner.image_states = [None]*4
     rejected = SwarmResult(np.zeros(2), np.empty((0,2)), np.empty((0,2)), None, 0, 20)
-    monkeypatch.setattr('fescout.smwst.run_swarm', lambda *a, **k: rejected)
+    monkeypatch.setattr('fescape.smwst.run_swarm', lambda *a, **k: rejected)
     with pytest.raises(RuntimeError, match='no usable swarm trajectories'):
         runner.iterate_once(0)

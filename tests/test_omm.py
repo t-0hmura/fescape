@@ -5,7 +5,7 @@ _box_from_vectors is pure numpy (no OpenMM import), so it runs on the CPU CI run
 import numpy as np
 import pytest
 
-from fescout._omm import _box_from_vectors, _platform_properties, input_box
+from fescape._omm import _box_from_vectors, _platform_properties, input_box
 
 
 def test_orthorhombic_box():
@@ -74,8 +74,8 @@ def test_worker_gpu_pins_cuda_and_opencl():
 def test_ml_region_water_atoms_selects_whole_residues():
     """Freeing only part of a water would leave a half-rigid molecule, so membership is per-residue:
     one ML atom anywhere in a water pulls in all of its atoms."""
-    from fescout.engines.openmm_nnpmm import OpenMMEngine
-    from fescout.cv import CollectiveVariable, CVSet
+    from fescape.engines.openmm_nnpmm import OpenMMEngine
+    from fescape.cv import CollectiveVariable, CVSet
 
     class _A:
         def __init__(self, i): self.index = i
@@ -99,7 +99,7 @@ def test_ml_region_water_atoms_selects_whole_residues():
 def test_engine_state_round_trips_through_a_file(tmp_path):
     """Array tasks share one chained initialization by reading the seed state their window needs."""
     pytest.importorskip("openmm")
-    from fescout.engines.openmm_nnpmm import OpenMMEngine
+    from fescape.engines.openmm_nnpmm import OpenMMEngine
     pos = np.random.default_rng(0).normal(size=(17, 3))
     box = np.diag([3.1, 3.2, 3.3])
     p = tmp_path / "state_0003.npz"
@@ -112,7 +112,7 @@ def test_engine_state_round_trips_through_a_file(tmp_path):
 
 
 def test_engine_close_drops_runtime_references():
-    from fescout.engines.openmm_nnpmm import OpenMMEngine
+    from fescape.engines.openmm_nnpmm import OpenMMEngine
 
     eng = OpenMMEngine.__new__(OpenMMEngine)
     eng.context = object()
@@ -128,7 +128,7 @@ def test_engine_close_drops_runtime_references():
 
 
 def test_integrator_seed_must_be_positive_and_set_before_build():
-    from fescout.engines.openmm_nnpmm import OpenMMEngine
+    from fescape.engines.openmm_nnpmm import OpenMMEngine
 
     eng = OpenMMEngine.__new__(OpenMMEngine)
     eng._built = False
@@ -146,8 +146,8 @@ def test_force_debug_separates_mm_restraint_and_mlmm_groups(tmp_path):
     mm = pytest.importorskip("openmm")
     app = pytest.importorskip("openmm.app")
     from openmm import unit
-    from fescout.cv import CollectiveVariable, CVSet
-    from fescout.engines.openmm_nnpmm import OpenMMEngine
+    from fescape.cv import CollectiveVariable, CVSet
+    from fescape.engines.openmm_nnpmm import OpenMMEngine
 
     top = app.Topology()
     residue = top.addResidue("LIG", top.addChain())
@@ -185,7 +185,7 @@ def test_force_debug_separates_mm_restraint_and_mlmm_groups(tmp_path):
 
 
 def test_force_debug_failure_keeps_one_coherent_oniom_generation(tmp_path):
-    from fescout.engines.openmm_nnpmm import OpenMMEngine
+    from fescape.engines.openmm_nnpmm import OpenMMEngine
 
     engine = OpenMMEngine.__new__(OpenMMEngine)
     engine._force_debug = {"dir": tmp_path, "label": "coherent", "step": 7}
@@ -211,7 +211,7 @@ def test_force_debug_failure_keeps_one_coherent_oniom_generation(tmp_path):
 
 
 def test_force_debug_pre_capture_failure_is_dumped():
-    from fescout.engines.openmm_nnpmm import OpenMMEngine
+    from fescape.engines.openmm_nnpmm import OpenMMEngine
 
     engine = OpenMMEngine.__new__(OpenMMEngine)
     engine._force_debug = {"interval": 1}

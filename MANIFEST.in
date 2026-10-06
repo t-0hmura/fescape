@@ -1,0 +1,3 @@
+include environment.yml environment-uma.yml environment-orb.yml
+recursive-include docs *.md
+recursive-include example *.md *.yaml
