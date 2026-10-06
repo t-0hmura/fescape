@@ -139,6 +139,13 @@ Check that your NVIDIA driver supports that stack. For a CPU installation, use
 The plain OpenMM wheel provides OpenCL, CPU and Reference. Verify the chosen platform with
 `python -m openmm.testInstallation`.
 
+On Linux GPU environments, expose the pip-installed CUDA compiler libraries before starting OpenMM:
+
+```bash
+export LD_LIBRARY_PATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/nvidia/cu13/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+python -m openmm.testInstallation
+```
+
 ## Usage
 
 ```bash
