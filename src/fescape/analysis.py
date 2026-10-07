@@ -137,6 +137,11 @@ def plot_fes_2d(fes_result: dict, path: str | Path) -> None:
         ax.text(.5, .5, f"2D FES not drawn: only {n} populated bins", transform=ax.transAxes, ha="center")
     else:
         c = ax.contourf(gx, gy, F.T, levels=25, cmap="viridis")
-        fig.colorbar(c, label="free energy (kcal/mol)")
+        if any(p.vertices.size for p in c.get_paths()):
+            fig.colorbar(c, label="free energy (kcal/mol)")
+        else:
+            c.remove()
+            ax.text(.5, .5, "2D FES not drawn:\npopulated bins do not form a contour",
+                    transform=ax.transAxes, ha="center")
     ax.set_xlabel("CV 0"); ax.set_ylabel("CV 1"); ax.set_title("2D FES")
     fig.tight_layout(); fig.savefig(path, dpi=150); plt.close(fig)

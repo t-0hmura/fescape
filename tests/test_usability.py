@@ -170,3 +170,28 @@ def test_degenerate_plots_explain_missing_barrier_and_contour(tmp_path, monkeypa
         original(figure)
     assert (tmp_path / "pmf.png").stat().st_size > 0
     assert (tmp_path / "fes.png").stat().st_size > 0
+
+
+@pytest.mark.parametrize("connected", [False, True])
+def test_sparse_fes_explains_empty_contours_and_preserves_drawable_surface(tmp_path, monkeypatch, connected):
+    plt = pytest.importorskip("matplotlib.pyplot")
+    from fescape.analysis import plot_fes_2d
+    figures = []
+    original = plt.close
+    monkeypatch.setattr(plt, "close", lambda fig=None: figures.append(fig) if hasattr(fig, "axes") else original(fig))
+    F = np.full((4, 4), np.nan)
+    rows, columns = ([0, 0, 1, 1], [0, 1, 0, 1]) if connected else ([0, 0, 3, 3], [0, 3, 0, 3])
+    F[rows, columns] = [0., 1., 2., 3.]
+    plot_fes_2d({"z_grid": [np.arange(4), np.arange(4)], "F_z": F}, tmp_path / "fes.png")
+    fig = figures[0]
+    try:
+        if connected:
+            assert len(fig.axes) == 2
+            assert any(p.vertices.size for c in fig.axes[0].collections for p in c.get_paths())
+            assert not fig.axes[0].texts
+        else:
+            assert len(fig.axes) == 1
+            assert "populated bins do not form a contour" in fig.axes[0].texts[0].get_text()
+    finally:
+        original(fig)
+    assert (tmp_path / "fes.png").stat().st_size > 0
