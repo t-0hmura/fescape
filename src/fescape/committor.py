@@ -143,6 +143,8 @@ def assess_committor_points(per_point: list[dict]) -> dict:
     """
     n_low = n_high = n_compatible = n_unresolved = 0
     widths = []
+    expected = 0.0
+    exclusion_probabilities = {}
     for point in per_point:
         lo, hi = point["pB_ci95"]
         if not np.isfinite(lo) or not np.isfinite(hi):
@@ -152,6 +154,14 @@ def assess_committor_points(per_point: list[dict]) -> dict:
         n_low += hi < 0.5
         n_high += lo > 0.5
         n_compatible += lo <= 0.5 <= hi
+        n = int(point["n_shots"] - point["n_uncommitted"])
+        if n not in exclusion_probabilities:
+            from scipy.stats import binom, norm
+            counts = np.arange(n + 1)
+            # Wilson inclusion of 0.5 equals acceptance of the two-sided 95% score test.
+            excluded = np.abs(counts - n / 2) > norm.ppf(0.975) * np.sqrt(n / 4)
+            exclusion_probabilities[n] = float(binom.pmf(counts[excluded], n, 0.5).sum())
+        expected += exclusion_probabilities[n]
     n_censored = sum(point["n_uncommitted"] for point in per_point)
     n_shots = sum(point["n_shots"] for point in per_point)
     n_start = sum(point["n_start_in_basin"] for point in per_point)
@@ -167,7 +177,14 @@ def assess_committor_points(per_point: list[dict]) -> dict:
         status = "pointwise_half_committor_inconsistency"
     else:
         status = "compatible_but_unvalidated"
+    n_ci = len(widths)
+    note = (f"{int(n_low + n_high)} of {n_ci} pointwise 95% intervals exclude 0.5; "
+            f"about {expected:.1f} are expected by chance if every configuration had committor 0.5. "
+            "Use ensemble.intrinsic_variance_ci95 to judge heterogeneity; inspect censoring separately.")
     return {"status": status, "dynamical_tse_validated": False,
+            "status_scope": "pointwise_ci_count_screen; not a simultaneous test and not an ensemble verdict",
+            "status_note": note, "n_points_with_ci95": n_ci,
+            "expected_pointwise_exclusions_if_all_half": expected,
             "n_points": len(per_point), "n_points_ci95_below_half": int(n_low),
             "n_points_ci95_above_half": int(n_high),
             "n_points_ci95_contains_half": int(n_compatible),
@@ -221,7 +238,11 @@ def committor_distribution(engine, cvset, points, basin_R, basin_P, n_shots: int
     logger(f"[committor] distribution over {len(points)} points: <pB>={mean:.3f} "
            f"(weighted std {std:.3f})")
     assessment = assess_committor_points(per_point)
-    logger(f"[committor] assessment: {assessment['status']}; no automatic TSE validation")
+    k = assessment["n_points_ci95_below_half"] + assessment["n_points_ci95_above_half"]
+    logger(f"[committor] pointwise screen: {assessment['status']} "
+           f"({k}/{assessment['n_points_with_ci95']} intervals exclude 0.5, about "
+           f"{assessment['expected_pointwise_exclusions_if_all_half']:.1f} expected by chance); "
+           "no automatic TSE validation")
     return {"pB_mean": mean, "pB_std": std,
             "mean_scope": "configuration-weighted; conditional on observed commitment when censored",
             "n_points": len(points), "pB_distribution": [p["pB"] for p in per_point],

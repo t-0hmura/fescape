@@ -13,7 +13,7 @@ from typing import List, Optional, Sequence
 
 import numpy as np
 
-from ..backends import build_ase_calculator, resolve_md_precision, resolve_mlip, resolve_mode, validate_engine
+from ..backends import build_ase_calculator, resolve_md_precision, resolve_mlip, resolve_mode, resolve_rigid_water, validate_engine
 from ..cv import CVSet
 from ..engine_defaults import ENGINE_KW, merged
 from .base import MDEngine
@@ -169,11 +169,12 @@ class OpenMMEngine(MDEngine):
             except KeyError:
                 raise ValueError("engine.constraints must be None, HBonds, or AllBonds") from None
             ml_water = self._ml_region_water_atoms(self.topology)
-            free_ml_water = bool(ml_water) and bool(self.cfg["rigid_water"])
+            rigid_water = resolve_rigid_water(self.cfg)
+            free_ml_water = bool(ml_water) and rigid_water
             mm_system = prm.createSystem(
                 nonbondedMethod=app.PME,
                 nonbondedCutoff=self.cfg["nonbonded_cutoff_nm"] * unit.nanometer,
-                constraints=constraints, rigidWater=bool(self.cfg["rigid_water"]),
+                constraints=constraints, rigidWater=rigid_water,
                 flexibleConstraints=free_ml_water)
             mm_system.setDefaultPeriodicBoxVectors(*box)
             if free_ml_water:
@@ -267,7 +268,8 @@ class OpenMMEngine(MDEngine):
             except PackageNotFoundError:
                 pass
         info = getattr(self, "_system_info", {})
-        result = {"mode": self.mode, "engine": self.cfg, "packages": versions,
+        result = {"mode": self.mode,
+                  "engine": {**self.cfg, "rigid_water": resolve_rigid_water(self.cfg)}, "packages": versions,
                   "cvs": [asdict(cv) for cv in self.cvset.cvs],
                   "platform": self.platform_name,
                   "implementation": info.get("implementation", "openmm-mm" if self.mode == "mm" else "fescape-oniom"),
@@ -333,7 +335,7 @@ class OpenMMEngine(MDEngine):
         shown = ", ".join(f"{p1}-{p2}" for p1, p2, _ in bad)
         raise ValueError(
             f"{total} holonomic constraint(s) lie inside the {len(ml)}-atom ML region (e.g. {shown}). "
-            f"engine.constraints={self.cfg['constraints']!r}, engine.rigid_water={self.cfg['rigid_water']!r}. "
+            f"engine.constraints={self.cfg['constraints']!r}, engine.rigid_water={resolve_rigid_water(self.cfg)!r}. "
             "A constraint is a per-step geometric projection, not an energy term, so the MLIP cannot break "
             "or stretch these bonds and the run would measure the constraint instead of the potential. "
             "Set engine.constraints: None (and lower engine.timestep_fs to ~0.5 fs)."

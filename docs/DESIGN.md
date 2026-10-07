@@ -93,6 +93,7 @@ using the selected ML Hamiltonian.
 
 Production defaults to NVT LangevinMiddle dynamics at 0.5 fs. NPT uses OpenMM's
 MonteCarloBarostat, whose energy-based volume moves also work with ASE potentials.
+ML/MM production uses no holonomic constraints and fully flexible water by default; pure MM keeps rigid water.
 Cell support alone does not establish a potential's density or long-range accuracy.
 
 SMwST updates a string using finite-lag mean swarm drift, then smooths/reparametrizes it.

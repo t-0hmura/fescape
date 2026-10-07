@@ -9,7 +9,7 @@ sampling counts. Each runs the same way:
 fescape umbrella -c <example>.yaml   # PMF along the fixed reaction coordinate -> TS
 fescape string   -c <example>.yaml   # SMwST-optimized path -> PMF -> TS
 fescape ts       -c <example>.yaml   # committor (pB) validation of the extracted TS
-# or: fescape run -c <example>.yaml   (full pipeline, idempotent, resumable with --from/--to)
+# fescape run is the same as fescape string; umbrella and ts are separate commands.
 ```
 
 | file | ML region | shows |
@@ -23,8 +23,8 @@ Notes carried over from the main README:
 - **Charge/spin describe the ML region as the model sees it** — including each link-H (one added electron
   apiece), and including any catalytic metal you put in the region. Set `engine.charge`/`engine.spin`
   accordingly; the electron-count parity is checked at load.
-- **Backends**: `mace` (MACE-OMOL, env `environment.yml`), `uma` (uma-s-1p2, env `environment-uma.yml`),
-  `orb` (orb_v3_conservative_omol, either env). All are OMol25-domain, so charged active sites are in
+- **Backends**: `mace` (MACE-OMOL, env `environment.yml`), `uma` (default; uma-s-1p2, env `environment-uma.yml`),
+  `orb` (orb_v3_conservative_omol, env `environment-orb.yml`). All are OMol25-domain, so charged active sites are in
   domain — set the real `charge`.
 - **Input must be MD-ready**: a box straight from `tleap` (never run through MD) can NaN in equilibration;
   pre-equilibrate it once (minimize → temperature ramp → NPT) first.

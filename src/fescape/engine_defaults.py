@@ -71,9 +71,9 @@ ENGINE_KW: Dict[str, Any] = {
     "device": "auto",        # "auto" | "cuda" | "cpu" (MLIP torch device)
     "platform": "auto",      # OpenMM platform: "auto" (CUDA->OpenCL->CPU) | "CUDA" | "OpenCL" | "CPU".
                              # auto falls back to OpenCL at Context creation when the CUDA driver is older
-                             # than the conda CUDA toolkit (CUDA_ERROR_UNSUPPORTED_PTX_VERSION); set
+                             # than the installed CUDA runtime (CUDA_ERROR_UNSUPPORTED_PTX_VERSION); set
                              # "OpenCL" explicitly (with precision fp64) on such GPUs (e.g. an RTX 3090
-                             # whose CUDA driver predates the conda CUDA toolkit).
+                             # whose CUDA driver predates the openmm[cuda13] wheels).
     "timestep_fs": 0.5,      # ML/MM MD default = 0.5 fs, because NOTHING is constrained (see `constraints`
                              # and `rigid_water` below): the fastest motion in the box is a free X-H stretch
                              # (~3000-3700 cm^-1, ~9-11 fs period). Raise to 1 fs only after an energy-drift
@@ -88,11 +88,8 @@ ENGINE_KW: Dict[str, Any] = {
                              # matching HarmonicBondForce term for every constrained bond, so constraints must
                              # be rejected before the symbolic model-MM cancellation. Mirrors mlmm_toolkit
                              # (MLMMCalculator / hessian_ff).
-    "rigid_water": True,     # SETTLE on BULK solvent only. OPC/TIP3P/TIP4P are parameterized AS rigid
-                             # models, so flexing them under the prmtop's incidental bond/angle terms gives
-                             # an unvalidated water model and moves the 4-point virtual site. Any water that
-                             # is INSIDE ml_region is freed automatically at build time (the MLIP must own
-                             # it) — this flag governs the MM-region water only.
+    "rigid_water": "auto",   # auto: fully flexible water for ML/MM and ML, rigid water for pure MM.
+                             # Explicit booleans override this choice; see README configuration notes.
     "minimize_steps": 200,
 }
 

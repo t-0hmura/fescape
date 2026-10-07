@@ -125,6 +125,9 @@ def _validate_atom_indices(cfg: Dict[str, Any]) -> None:
         if not (0 <= int(a) < natom):
             raise ValueError(f"{where}: atom index {a} out of range for topology with {natom} atoms "
                              f"(indices are 0-based; a negative index would wrap to the wrong atom).")
+    from .backends import resolve_mode
+    if resolve_mode(cfg["engine"]) == "mlmm" and len(set(cfg["ml_region"])) >= natom:
+        raise ValueError("ML/MM needs a nonempty proper subset ml_region; use engine.mode: ml for the full system")
 
 
 def _resolve_engine_charge(cfg: Dict[str, Any]) -> None:
@@ -382,6 +385,10 @@ def load_config(path: str, *, require_product: bool = True) -> Dict[str, Any]:
         cfg["intermediates"] = [p if os.path.isabs(p) else os.path.join(cfg["_root"], p)
                                 for p in cfg["intermediates"]]
     cfg["ml_region"] = _resolve_ml_region_union(cfg) if mode == "mlmm" else []
+    if mode == "mlmm" and not cfg["ml_region"]:
+        raise ValueError(
+            "ML/MM needs a nonempty proper subset ml_region. Fill in ml_region (the template ships it empty), "
+            "or set engine.mlip: mm for pure MM or engine.mode: ml for full-system ML.")
     _validate_atom_indices(cfg)   # best-effort CV + ml_region bounds check (skipped if topology unloadable)
     if mode == "ml":
         charge = cfg["engine"].get("charge", "auto")

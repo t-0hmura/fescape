@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from functools import wraps
 
 import click
 
@@ -29,15 +30,15 @@ md:                            # MM endpoint prep; reactive-region hold applies 
 
 # engine.charge/spin = the ML region's TOTAL charge & multiplicity (e.g. chorismate PRE = -2, SAM = +1).
 # backends (all OMol25-domain, so charged active sites are in-domain — unlike neutral-organic MACE-OFF):
-#   mlip: mace  ml_model: MACE-OMOL-0             (mace-torch;  default; fp32 MD)
-#   mlip: uma   ml_model: uma-s-1p2               (fairchem; also uma-s-1p1 / uma-m-1p1; fp32; HF token)
+#   mlip: uma   ml_model: uma-s-1p2               (fairchem; default; fp32; needs a HuggingFace token)
+#   mlip: mace  ml_model: MACE-OMOL-0             (mace-torch; fp32 MD)
 #   mlip: orb   ml_model: orb_v3_conservative_omol (orb-models; fp32)
 #   mlip: mm                                       (pure MM, NO ML — huge-system / conformational FES along
 #                                                    the CVs; cannot make or break a bond; ml_region optional)
 # precision (MLIP model): auto = fp32 (all backends; MD default, ~1.6-2.3x faster than fp64, no Hessian
 #   here) | fp32 | fp64. fp64 is the higher-accuracy opt-in; keep md_precision auto either way.
 # md_precision (OpenMM platform): auto = double for ML/MM, mixed for mm | double | mixed | single
-engine: {mode: mlmm, method: qmmm, link_mode: fixed, ensemble: nvt, mlip: mace, ml_model: MACE-OMOL-0, precision: auto, mlip_compile: false, md_precision: auto, platform: auto, timestep_fs: 0.5, temperature_K: 300, charge: 0, spin: 1}
+engine: {mode: mlmm, method: oniom, link_mode: fixed, ensemble: nvt, mlip: uma, ml_model: uma-s-1p2, precision: auto, mlip_compile: false, md_precision: auto, platform: auto, timestep_fs: 0.5, temperature_K: 300, charge: 0, spin: 1}
 smwst:  {n_images: 16, n_iterations: 60}            # `string` method only
 swarm:  {n_swarm: 20, swarm_steps: 20, equil_steps: 2000, initialize_method: steered_md, steer_steps: 2000, steer_stages: 20, seed_check_stride: 50, seed_max_spacing_fraction: 0.5}
 fes:    {window_force: 60, window_steps: 200000, n_bins_s: 50, sample_stride: 10, record_stride: 10, energy_stride: 0, decorrelate: true, min_effective_samples: 50, min_neighbor_overlap: 0.03, require_internal_maximum: true}
@@ -50,8 +51,8 @@ fes:    {window_force: 60, window_steps: 200000, n_bins_s: 50, sample_stride: 10
 #   segments:
 #     - {from_cv: [1.43, 3.30], to_cv: [2.80, 1.54], n_windows: 16}
 
-# Preview: fescape committor -c system.yaml -w run --dry-run
-# Run:     fescape committor -c system.yaml -w run
+# Preview: fescape ts -c system.yaml -w run --dry-run
+# Run:     fescape ts -c system.yaml -w run
 # Uses stationary window recordings; completed configurations resume automatically.
 # committor:
 #   source: umbrella          # umbrella or string; auto is valid when only one method is present
@@ -74,21 +75,36 @@ def main() -> None:
 
 @main.command()
 def version() -> None:
+    """Print the installed fescape version."""
     click.echo(f"fescape {__version__}")
+
+
+def _user_errors(command):
+    """Present configuration, file and calculation failures as CLI errors."""
+    @wraps(command)
+    def wrapped(*args, **kwargs):
+        try:
+            return command(*args, **kwargs)
+        except (ValueError, RuntimeError, FileNotFoundError) as exc:
+            raise click.ClickException(str(exc)) from exc
+    return wrapped
 
 
 @main.command()
 @click.option("-c", "--config", required=True)
-@click.option("-w", "--workdir", required=True)
+@click.option("-w", "--workdir", default=None, help="output directory (default: <config dir>/md)")
 @click.option("--steps", type=click.IntRange(min=1), required=True)
 @click.option("--record-stride", type=click.IntRange(min=1), default=100)
 @click.option("--seed", type=click.IntRange(min=1), default=20260915)
 @click.option("--minimize", is_flag=True, help="minimize with the selected Hamiltonian before MD")
+@_user_errors
 def md(config, workdir, steps, record_stride, seed, minimize):
     """Unbiased MM, ML, or ML/MM dynamics; product and CVs are optional."""
     from .config import load_config
     from .md import run_md
-    run_md(load_config(config, require_product=False), workdir, steps=steps,
+    cfg = load_config(config, require_product=False)
+    wd = workdir or str(Path(cfg["_root"]) / "md")
+    run_md(cfg, wd, steps=steps,
            record_stride=record_stride, seed=seed, minimize=minimize, logger=click.echo)
 
 
@@ -124,8 +140,13 @@ def _drive(config: str, workdir, frm, to, force, do_fes):
 @click.option("--to", "to", default=None, help="end stage")
 @click.option("--force", is_flag=True, help="rerun stages even if outputs exist")
 @click.option("--fes/--no-fes", "do_fes", default=True, help="run umbrella+MBAR FES after SMwST")
+@_user_errors
 def run(config, workdir, frm, to, force, do_fes) -> None:
-    """Run the pipeline (idempotent; resumable with --from/--to)."""
+    """Run the string-method pipeline: MM prep -> SMwST -> umbrella/MBAR along the optimized path (same as `string`).
+
+    `umbrella` (fixed path) and `ts` (committor) are separate commands.
+    Resumable with --from/--to.
+    """
     _drive(config, workdir, frm, to, force, do_fes)
 
 
@@ -140,6 +161,7 @@ def run(config, workdir, frm, to, force, do_fes) -> None:
               default="full", show_default=True,
               help="split path preparation, one array window, and collect")
 @click.option("--window", type=int, default=None, help="zero-based window index for --phase window")
+@_user_errors
 def string(config, workdir, frm, to, force, do_fes, phase, window) -> None:
     """String-method (SMwST) reaction FES: MM prep -> optimize the path -> umbrella/MBAR -> TS."""
     if phase == "full":
@@ -167,6 +189,7 @@ def string(config, workdir, frm, to, force, do_fes, phase, window) -> None:
               default="full", show_default=True,
               help="split prepare, one array window, and collect; full preserves the existing workflow")
 @click.option("--window", type=int, default=None, help="zero-based window index for --phase window")
+@_user_errors
 def umbrella(config, workdir, force, do_fes, phase, window) -> None:
     """Umbrella sampling along your fixed reaction coordinate: MM prep -> umbrella/MBAR -> TS.
 
@@ -186,6 +209,7 @@ def umbrella(config, workdir, force, do_fes, phase, window) -> None:
 @click.option("--method", type=click.Choice(["umbrella", "string"]), default=None,
               help="which FES supplied the candidates (required if both are present)")
 @click.option("--dry-run", is_flag=True, help="select structures and show the shooting budget without MD")
+@_user_errors
 def ts(config, workdir, method, dry_run) -> None:
     """Assess candidate TS ensembles with unbiased committor shooting.
 
@@ -210,6 +234,7 @@ main.add_command(ts, name="committor")
 @main.command()
 @click.option("-c", "--config", "config", required=True)
 @click.option("-w", "--workdir", default=None)
+@_user_errors
 def status(config, workdir) -> None:
     """Show per-stage completion (MM prep + whichever FES method(s) + committor have run).
 
@@ -235,6 +260,7 @@ for _stage in ("minimize", "equilibrate", "release", "swarm"):
         @click.option("-c", "--config", "config", required=True)
         @click.option("-w", "--workdir", default=None)
         @click.option("--force", is_flag=True, help="rerun even if up to date")
+        @_user_errors
         def _cmd(config, workdir, force):
             from .config import load_config
             from .pipeline import run_single_stage

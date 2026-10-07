@@ -65,8 +65,12 @@ def plot_pmf(fes_result: dict, path: str | Path) -> None:
         ax.legend(fontsize=8)
     ax.plot(s, F, "-o", ms=3)
     ax.set_xlabel("path progress  s"); ax.set_ylabel("free energy (kcal/mol)")
-    barrier = forward_barrier(F)
-    ax.set_title(f"PMF along the configured path  (barrier {barrier:.1f} kcal/mol)")
+    n = int(np.count_nonzero(np.isfinite(F)))
+    if n < 3:
+        ax.set_title(f"Degenerate PMF: {n} populated bin(s); no barrier reported")
+    else:
+        barrier = forward_barrier(F)
+        ax.set_title(f"PMF ({n} populated bins; barrier {barrier:.1f} kcal/mol)")
     fig.tight_layout(); fig.savefig(path, dpi=150); plt.close(fig)
 
 
@@ -127,7 +131,12 @@ def plot_fes_2d(fes_result: dict, path: str | Path) -> None:
     gx, gy = fes_result["z_grid"]
     F = fes_result["F_z"]
     fig, ax = plt.subplots(figsize=(5, 4))
-    c = ax.contourf(gx, gy, F.T, levels=25, cmap="viridis")
-    fig.colorbar(c, label="free energy (kcal/mol)")
+    finite = np.isfinite(F)
+    n = int(finite.sum())
+    if n < 4 or np.count_nonzero(finite.any(axis=0)) < 2 or np.count_nonzero(finite.any(axis=1)) < 2:
+        ax.text(.5, .5, f"2D FES not drawn: only {n} populated bins", transform=ax.transAxes, ha="center")
+    else:
+        c = ax.contourf(gx, gy, F.T, levels=25, cmap="viridis")
+        fig.colorbar(c, label="free energy (kcal/mol)")
     ax.set_xlabel("CV 0"); ax.set_ylabel("CV 1"); ax.set_title("2D FES")
     fig.tight_layout(); fig.savefig(path, dpi=150); plt.close(fig)

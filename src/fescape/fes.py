@@ -88,6 +88,13 @@ def window_steps_for(cfg: dict, i: int) -> int:
     return int(per.get(i, per.get(str(i), cfg["window_steps"])))
 
 
+def planned_production_steps(cfg: dict, n_windows: int) -> int:
+    """Total equilibration and production MD steps, including per-window overrides."""
+    cfg = merged(FES_KW, cfg)
+    return sum(int(cfg["window_equil_steps"]) + window_steps_for(cfg, i)
+               for i in range(n_windows))
+
+
 def window_force_for(cfg: dict, i: int, n_cv: int | None = None, *, default=None):
     """Resolve one window's positive scalar or per-CV force constants.
 
@@ -523,12 +530,21 @@ def _prepare_umbrella_mbar(samples, centers, k, cvset, cfg, timeseries):
 def _mbar_diagnostics(mbar, n_windows):
     """Keep sampled-window diagnostics identical with or without an unsampled target."""
     overlap = mbar.compute_overlap()
+    scalar = np.real_if_close(np.asarray(overlap["scalar"]))
+    if np.iscomplexobj(scalar):
+        raise RuntimeError(f"MBAR overlap scalar is not real ({complex(scalar)}); "
+                           "the overlap eigen-decomposition is unreliable")
+    scalar = float(scalar)
+    if not np.isfinite(scalar) or (not 0 <= scalar <= 1 and
+                                  not np.isclose(scalar, np.clip(scalar, 0, 1), rtol=0,
+                                                 atol=np.finfo(float).eps)):
+        raise RuntimeError(f"MBAR overlap scalar is outside [0, 1] ({scalar})")
     matrix = np.asarray(overlap["matrix"], float)[:n_windows, :n_windows]
     neff = np.asarray(mbar.compute_effective_sample_number(), float)
     out = {
         "overlap_matrix": matrix,
         "adjacent_overlap": np.minimum(np.diag(matrix, 1), np.diag(matrix, -1)),
-        "overlap_scalar": float(overlap["scalar"]),
+        "overlap_scalar": scalar,
         "mbar_effective_samples": neff[:n_windows],
     }
     if len(neff) > n_windows:

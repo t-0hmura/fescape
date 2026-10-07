@@ -282,12 +282,13 @@ def test_app_engine_defaults_do_not_shadow_the_library_defaults():
 
 
 def test_mlmm_engine_defaults_are_constraint_free():
-    """A holonomic constraint inside the ML region cannot be overcome by the MLIP, so the SOLUTE ships
-    unconstrained — and unconstrained X-H needs a sub-femtosecond timestep. Bulk water stays rigid
-    (OPC/TIP3P are parameterized as rigid models); waters inside ml_region are freed at build time."""
+    """ML/MM defaults leave the solute and all water flexible at a sub-femtosecond timestep."""
     from fescape.engine_defaults import ENGINE_KW as LIB
+    from fescape.backends import resolve_rigid_water
     assert LIB["constraints"] == "None"
-    assert LIB["rigid_water"] is True
+    assert LIB["rigid_water"] == "auto"
+    assert resolve_rigid_water(LIB) is False
+    assert resolve_rigid_water({"mlip": "mm"}) is True
     assert LIB["timestep_fs"] <= 0.5
 
 

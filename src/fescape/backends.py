@@ -63,6 +63,16 @@ def resolve_mode(engine_cfg: Dict[str, Any]) -> str:
     return mode
 
 
+def resolve_rigid_water(engine_cfg: Dict[str, Any]) -> bool:
+    """Resolve water constraints: flexible for ML/MM and ML, rigid for pure MM."""
+    value = engine_cfg.get("rigid_water", "auto")
+    if isinstance(value, bool):
+        return value
+    if value == "auto":
+        return resolve_mode(engine_cfg) == "mm"
+    raise ValueError("engine.rigid_water must be 'auto', true, or false")
+
+
 def resolve_precision(mlip: Optional[str], precision: Optional[str]) -> str:
     """Resolve the MLIP model precision to 'fp32' | 'fp64'. ``'auto'`` (or ``None``) -> per-backend default."""
     m = resolve_mlip(mlip)
@@ -106,6 +116,16 @@ def validate_engine(engine_cfg: Dict[str, Any]) -> None:
     resolve_precision(engine_cfg.get("mlip", "uma"), engine_cfg.get("precision"))
     resolve_md_precision(engine_cfg)
     mode = resolve_mode(engine_cfg)
+    rigid_water = resolve_rigid_water(engine_cfg)
+    constraints = engine_cfg.get("constraints", "None")
+    if constraints not in (None, "None", "HBonds", "AllBonds"):
+        raise ValueError("engine.constraints must be None, HBonds, or AllBonds")
+    if mode == "mlmm" and (rigid_water or constraints not in (None, "None")):
+        import warnings
+        warnings.warn(
+            "Explicit water or bond constraints in ML/MM override the flexible water and "
+            "constraint-free defaults. MM-region water can remain rigid; constraints touching "
+            "the ML region are checked at build time.", stacklevel=2)
     if engine_cfg.get("ensemble", "nvt") not in ("nvt", "npt"):
         raise ValueError("engine.ensemble must be 'nvt' or 'npt'")
     if not isinstance(engine_cfg.get("ml_long_range", False), bool):

@@ -62,6 +62,12 @@ def _optimize_string(cfg: dict, workdir: Path, logger=print):
 
     runner = SMwSTRunner(engine, cvset, string, k=k, swarm_kw=cfg["swarm"],
                          smwst_kw=cfg["smwst"], outdir=out / "smwst", logger=logger)
+    total = runner.max_swarm_steps()
+    dt = float(cfg["engine"]["timestep_fs"])
+    logger(f"[string] plan: up to {runner.cfg['n_iterations']} iterations x {len(string.images)} images "
+           f"x ({runner.sw['equil_steps']} + {runner.sw['n_swarm']} x "
+           f"({runner.sw['equil_steps']} + {runner.sw['swarm_steps']})) = {total:,} MD steps "
+           f"(~{total * dt / 1e6:.2f} ns at {dt:g} fs); stops early on convergence")
     res = runner.run(init_positions=react)
     try:
         analysis.plot_convergence(res.history, out / "convergence.png")

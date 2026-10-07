@@ -21,11 +21,11 @@ fescape init -o system.yaml
 fescape umbrella -c system.yaml -w run
 # Alternatively: fescape string -c system.yaml -w run
 
-fescape committor -c system.yaml -w run --dry-run
-fescape committor -c system.yaml -w run
+fescape ts -c system.yaml -w run --dry-run
+fescape ts -c system.yaml -w run
 ```
 
-`ts` is also accepted as the committor command. If both FES methods are present, choose
+`committor` is accepted as an alias of `ts`. If both FES methods are present, choose
 `--method umbrella` or `--method string`, or set `committor.source` in the configuration.
 
 String optimization needs at least two CVs to change the path perpendicular to its tangent. After
@@ -71,6 +71,11 @@ configurations improve coverage of protein/solvent heterogeneity. Check both.
 
 `--dry-run` selects configurations and writes `d_committor/plan.json`, showing the available structures,
 effective count from weights, total shots and maximum aggregate MD time. It performs no shooting.
+
+The `assessment` block counts pointwise 95% intervals that exclude 0.5. With 50 configurations of
+100 shots, about three exclusions are expected by chance even if every configuration has committor
+0.5. The count is a screen; `ensemble.status`, `intrinsic_variance` and its bootstrap interval provide
+the heterogeneity estimate shown in `committor.md`.
 
 ## Check the sampled PMF first
 

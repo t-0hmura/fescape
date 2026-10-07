@@ -40,6 +40,10 @@ def run_production_fes(cfg: dict, outdir, cvset, string, engine, init_states,
         return result
 
     wf = cfg["fes"]["window_force"]
+    total = fesmod.planned_production_steps(cfg["fes"], len(string.images))
+    dt = float(cfg["engine"]["timestep_fs"])
+    logger(f"[{label}] plan: {len(string.images)} windows (equilibration + production) = "
+           f"{total:,} MD steps (~{total * dt / 1e6:.2f} ns at {dt:g} fs)")
     rec_stride = int(cfg["fes"].get("record_stride", 0) or 0)
     recorder = None
     if rec_stride > 0:
@@ -156,7 +160,7 @@ def _write_sampling_report(out, result, barrier):
             number = f"{value:.3f}" if valid and np.isfinite(value) else "unresolved"
             reason = "passed configured checks" if valid else str(message).replace("|", "/").replace("\n", " ")
             lines.append(f"| {i + 1} | {number} | {reason} |")
-    lines += ["", "Use `fescape committor --dry-run` to inspect the available starting ensemble and "
+    lines += ["", "Use `fescape ts --dry-run` to inspect the available starting ensemble and "
               "shooting budget. Extend the relevant windows if coverage or slow-coordinate "
               "equilibration is insufficient.", ""]
     atomic_write_text(Path(out) / "sampling.md", "\n".join(lines))

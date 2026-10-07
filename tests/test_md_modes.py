@@ -45,6 +45,7 @@ def inputs(tmp_path, monkeypatch):
         topology = top
 
         def createSystem(self, **kwargs):
+            Prm.last_kwargs = kwargs
             system = mm.System()
             nb = mm.NonbondedForce()
             nb.setNonbondedMethod(mm.NonbondedForce.PME)
@@ -128,6 +129,30 @@ def test_pure_ml_requires_total_charge(tmp_path):
     p.write_text('reactant: input.pdb\nengine: {mode: ml}\n')
     with pytest.raises(ValueError, match='explicit integer engine.charge'):
         load_config(str(p), require_product=False)
+
+
+@pytest.mark.parametrize("mode,rigid,expected", [("mlmm", "auto", False), ("mm", "auto", True),
+                                               ("mlmm", True, True)])
+def test_water_resolution_reaches_openmm_system(inputs, mode, rigid, expected):
+    import warnings
+    pdb, prm = inputs
+    if mode != "mm":
+        pytest.importorskip("openmmml")
+    cvset = CVSet([CollectiveVariable("distance", [(0, 1)], name="d")])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", UserWarning)
+        engine = OpenMMEngine(cvset, prm, [0], coords=pdb,
+            engine_kw={"mode": mode, "rigid_water": rigid, "charge": 1 if mode == "mlmm" else 0,
+                       "platform": "Reference"})
+        try:
+            engine.build()
+            resolved = app.AmberPrmtopFile(prm).last_kwargs
+            assert resolved["rigidWater"] is expected
+            assert resolved["constraints"] is None
+            assert engine.provenance()["engine"]["rigid_water"] is expected
+        finally:
+            engine.close()
+    assert any("flexible water" in str(w.message) for w in caught) == (mode == "mlmm" and rigid is True)
 
 
 @pytest.mark.parametrize('mode,method,charge', [('ml','oniom',0), ('mlmm','qmmm',1), ('mlmm','oniom',1)])

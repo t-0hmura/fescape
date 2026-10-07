@@ -49,13 +49,14 @@ def _verify_sampling_model(method_dir, cfg, cvset):
         return "unavailable; verify the sampling Hamiltonian separately"
     from dataclasses import asdict
     from ..engine_defaults import ENGINE_KW, merged
-    from ..backends import resolve_mode, resolve_model, resolve_mlip
+    from ..backends import resolve_mode, resolve_model, resolve_mlip, resolve_rigid_water
     saved = json.loads(path.read_text())
     previous = merged(ENGINE_KW, saved.get("engine", {}))
     current = merged(ENGINE_KW, cfg["engine"])
     for engine in (previous, current):
         engine["mode"] = resolve_mode(engine)
         engine["mlip"] = resolve_mlip(engine["mlip"])
+        engine["rigid_water"] = resolve_rigid_water(engine)
         if engine["mode"] != "mm":
             engine["ml_model"] = resolve_model(engine["mlip"], engine["ml_model"])
     # Device/platform choices do not change the intended equilibrium measure. Numerical/dynamical
@@ -75,7 +76,8 @@ def _verify_sampling_model(method_dir, cfg, cvset):
         different.append("cvs")
     if different:
         raise ValueError("shooting ensemble was sampled with different settings: " + ", ".join(different) +
-                         ". Use the sampling model or equilibrate new windows under the requested model.")
+                         ". Use the sampling model or equilibrate new windows under the requested model. "
+                         "If the windows predate the flexible-water default, re-run string/umbrella under the current model.")
     return "recorded physical settings match"
 
 
@@ -263,8 +265,12 @@ def run_committor_stage(cfg: dict, workdir: Path, logger=print, *, dry_run=False
                 res["figure"] = figure.name
             except ImportError:
                 logger("[committor] install matplotlib to save the diagnostic figure")
-            logger(f"[ts] {ts_path.name}: {res['assessment']['status']}; "
-                   "inspect pointwise uncertainty and censoring; TSE validation remains unassigned")
+            screen = res["assessment"]
+            k = screen["n_points_ci95_below_half"] + screen["n_points_ci95_above_half"]
+            logger(f"[ts] {ts_path.name}: ensemble {res['ensemble']['status']}; pointwise screen "
+                   f"{k}/{screen['n_points_with_ci95']} intervals exclude 0.5 "
+                   f"(about {screen['expected_pointwise_exclusions_if_all_half']:.1f} expected by chance at q=0.5); "
+                   "TSE validation remains unassigned")
             results.append(res)
 
         finally:
@@ -293,9 +299,13 @@ def _write_report(out, results):
         if result.get("figure"):
             lines += [f"![Pointwise committors and weighted histogram]({result['figure']})", ""]
         ensemble = result["ensemble"]
+        screen = result["assessment"]
+        k = screen["n_points_ci95_below_half"] + screen["n_points_ci95_above_half"]
         lines += [f"- Configurations: {ensemble['n_structures']} "
                   f"(weight effective count {ensemble.get('effective_structures', 0):.1f}).",
                   f"- Assessment: {ensemble['status']}.",
+                  f"- Pointwise screen: {k}/{screen['n_points_with_ci95']} intervals exclude 0.5 "
+                  f"(about {screen['expected_pointwise_exclusions_if_all_half']:.1f} expected by chance if all were 0.5).",
                   f"- {ensemble.get('next_action', '')}", ""]
         if "mean" in ensemble:
             lo, hi = ensemble["mean_ci95"]

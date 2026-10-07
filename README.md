@@ -125,12 +125,19 @@ MACE and UMA require different e3nn versions. Current UMA and ORB releases also 
 nvalchemi-toolkit-ops versions. These files install the current supported dependencies through pip;
 the backend's dependency constraints determine which transitive versions can coexist.
 
-A pure-`mm` run works in either. Pick one, then:
+A pure-`mm` run works in any of these environments. The environment files install the checkout in
+editable mode, so run them from a clone:
 
 ```bash
 conda env create -f environment.yml     # or environment-uma.yml / environment-orb.yml
-# in a clone, fescape is installed editable by the env; otherwise:
-pip install -e ".[md]"
+```
+
+Without a clone, install the CUDA OpenMM extra and then a local fescape wheel or sdist with the
+extras you need (shown here for MACE):
+
+```bash
+pip install "openmm[cuda13]>=8.6.1"
+pip install "./fescape-0.1.0-py3-none-any.whl[md,mace]"
 ```
 
 The environment files select OpenMM's CUDA 13 plugin, matching the current PyTorch GPU stack.
@@ -154,10 +161,10 @@ fescape init -o system.yaml       # write a template config (shows reaction_path
 
 fescape string   -c system.yaml   # MM prep -> SMwST -> umbrella/MBAR -> PMF + TS
 fescape umbrella -c system.yaml   # MM prep -> umbrella along your fixed reaction coordinate -> PMF + TS
-fescape ts       -c system.yaml   # committor (pB) validation of the TS from string/umbrella
+fescape ts       -c system.yaml   # assess candidate TS ensembles (alias: fescape committor)
 
 fescape status -c system.yaml     # per-stage completion (fingerprint-aware: stale stages read pending)
-fescape run -c system.yaml        # full pipeline (idempotent; resume with --from/--to string/...)
+fescape run -c system.yaml        # same as fescape string; umbrella and ts are separate commands
 ```
 
 FES pipeline commands are **restart-safe** and **idempotent**: a stage is re-run only if its output is missing or
@@ -196,13 +203,22 @@ Stages write next to the config. The headline number is the **PMF barrier** prin
 
 | path | what |
 |---|---|
-| `a_min/`, `b_eq/`, `c_release/` | MM-prep endpoint structures (`{R,P}/…rst7`) |
-| `d_swarm/` (string) · `d_umbrella/` (umbrella) | `fes.npz` (PMF `F_s` + `dF_s`, CV grid), `pmf.png`/`fes_2d.png`, and the extracted TS `ts_1.rst7 …` (one per barrier) + `ts_meta.json` |
-| `d_committor/committor.json` (`ts`) | committor **pB** per near-barrier frame; with Wilson intervals, completed/censored counts and ensemble heterogeneity; an average pB of 0.5 alone does not establish a transition-state ensemble |
+| `a_min/`, `b_eq/`, `c_release/` | MM-prep endpoint structures (`{R,P}/…rst7`); `md.preparation: input` copies the prepared inputs |
+| `d_swarm/` (string) · `d_umbrella/` (umbrella) | `fes.npz` (PMF `F_s`, `dF_s`, CV grid, MBAR diagnostics), `string_final.npy`, `pmf.png`/`fes_2d.png`, `sampling.md`, `engine.json` (resolved model and settings), `<method>.nc`/`.npz` recordings when `record_stride > 0`, and candidate `ts.rst7` (single barrier) or `ts_1.rst7, ts_2.rst7 …` (multi-step) with `ts_meta.json`. String adds `convergence.png` and `smwst/`; umbrella adds `seed_diagnostics.npz` |
+| `d_committor/` (`ts`) | `plan.json` (selected structures and shooting budget, also from `--dry-run`), `committor.json`, `committor.md`, `committor_<method>_<ts>.png`, `checkpoints/` |
+| `.fescape/manifest.json` | stage fingerprints used by `status` |
 
-`fescape status -c system.yaml` prints per-stage completion. **All FES numbers are only as converged as the
-sampling** (`fes.window_steps`, `smwst.n_iterations`, `swarm.n_swarm`); the smoke-sized defaults are for a
-functional check, not a publishable ΔG‡.
+`fescape status -c system.yaml` prints per-stage completion. The template defaults are production-scale:
+
+| Stage | Maximum MD steps | Aggregate time at 0.5 fs |
+|---|---:|---:|
+| String swarm | `60 × 16 × (2000 + 20 × (2000 + 20)) = 40,704,000` | 20.35 ns |
+| Stationary umbrella windows | `16 × (20,000 + 200,000) = 3,520,000` | 1.76 ns |
+
+String seed initialization adds `16 × (2000 + 2000) = 64,000` steps (0.032 ns).
+Both methods print their MD-step plan at start; early convergence can stop the string stage sooner.
+For a functional check, reduce `smwst.n_iterations`, `swarm.*` and `fes.window_steps` explicitly.
+Calculation size alone does not establish convergence; examine sampling support and block estimates.
 
 ### Config (`system.yaml`)
 
@@ -216,6 +232,7 @@ functional check, not a publishable ΔG‡.
 | `md.freeze_ml_region` | freeze the reactive region (mass 0) through **all** of MM prep so only the solvent relaxes (default `true`); pure-MM prep would otherwise collapse a not-yet-formed bond to the MM equilibrium length. `false` uses a soft `md.ml_restraint_k` restraint instead |
 | `md.restraints` | optional distance restraints during MM prep — `[{atoms: [i,j], k, r0?}]`; `r0` defaults to each endpoint's own input distance |
 | `engine` | `mlip` (`mace`\|`uma`\|`orb`\|`mm`), `method` (`oniom`\|`qmmm`), `embedding` (`mechanical`), `ml_model`, `charge`/`spin` (ML-region total), `precision`, `mlip_compile`, `md_precision`, `platform`, `temperature_K` — see **Backends** below |
+| `engine.constraints` / `engine.rigid_water` | ML/MM production defaults to `constraints: None` and `rigid_water: auto` (= `false` for ML/MM and ML); all water is flexible at the default 0.5 fs timestep. `auto` keeps rigid water in pure MM. Explicit values are honored, recorded in `engine.json`, and warn in ML/MM. MM endpoint prep (`md.*`) uses SHAKE and rigid water at 2 fs by default. String/umbrella results sampled under the former rigid-water default must be rerun before shooting with the new default |
 | `swarm.initialize_method` | seed preparation; default `steered_md`, while `minimize` is an explicit alternative |
 | `swarm.equil_steps` / `n_swarm` | restrained equilibration per starting configuration and trajectories per image; each trajectory equilibrates its own configuration before release, totaling `(n_swarm + 1) * equil_steps` restrained steps per image per iteration |
 | `swarm.steer_steps` / `steer_stages` | finite-temperature target ramp before exact-center seed equilibration |
@@ -233,6 +250,8 @@ functional check, not a publishable ΔG‡.
 
 The `engine`/`smwst`/`swarm`/`fes` blocks are the engine's own parameters; `md.*`, `reaction_path`,
 `committor`, `intermediates` are fescape's. The MBAR analysis temperature follows `engine.temperature_K`.
+The bias is `0.5 k (q - q0)^2` for distance and distance-difference CVs (k in kcal/mol/Å²), and
+`k (1 - cos(θ - θ0))` for torsions (k in kcal/mol, curvature k at the minimum). MBAR uses the same expressions.
 
 ### Backends
 
@@ -248,9 +267,11 @@ upstream link-H mechanical embedding. Both support fixed/scaled links; mechanica
 | `mlip` | library | default `ml_model` (selectable) | default `precision` |
 |---|---|---|---|
 | `mace` | mace-torch | `MACE-OMOL-0` (also `off:small…`, `mp:medium`, a local `.model`) | `fp32` |
-| `uma` | fairchem-core | `uma-s-1p2` (also `uma-s-1p1`, `uma-m-1p1`) — needs a HuggingFace token | `fp32` |
+| `uma` (default) | fairchem-core | `uma-s-1p2` (also `uma-s-1p1`, `uma-m-1p1`) — needs a HuggingFace token | `fp32` |
 | `orb` | orb-models | `orb_v3_conservative_omol` (conservative models only) | `fp32` |
 | `mm` | — (pure MM) | — | — |
+
+When `engine.mlip` is omitted, fescape uses `uma` (`uma-s-1p2`).
 
 - **`precision`** (MLIP model precision): `auto` \| `fp32` \| `fp64`. **`auto` = `fp32` for every backend.**
   The per-step cost is dominated by the MLIP forward (profiling: the PythonForce bridge + MM box is only ~5–9 %
@@ -301,10 +322,13 @@ on some old-driver nodes the MM-prep `minimize` can still PTX-fail *through* the
 
 | node | GPU / driver | OpenMM platform | `engine` |
 |---|---|---|---|
-| new-driver GPU | driver CUDA ≥ toolkit (e.g. RTX 3070 Ti / 595, H100) | CUDA | `platform: auto` |
-| old-driver GPU | RTX 3090 / driver 12.7 vs a CUDA-12.9 stack | OpenCL | **pin `platform: OpenCL`** (auto-fallback may not catch the minimize kernel); `md_precision: auto` (= double) |
-| Blackwell (sm 120) | RTX 5080 | CUDA if driver ≥ 12.9 **and** a torch build with sm 120 kernels (else "no kernel image" — fescape warns) | `platform: auto` |
+| new-driver GPU | driver supports the installed CUDA 13 runtime from `openmm[cuda13]` | CUDA | `platform: auto` |
+| old-driver GPU | driver predates the CUDA 13 runtime, e.g. a CUDA 12 driver; `CUDA_ERROR_UNSUPPORTED_PTX_VERSION` | OpenCL | **pin `platform: OpenCL`** (auto-fallback may not catch the minimize kernel); `md_precision: auto` (= double) |
+| Blackwell (sm 120) | compatible CUDA driver and a torch build with sm_120 kernels (else "no kernel image" — fescape warns) | CUDA | `platform: auto` |
 | no GPU / laptop | — | CPU | defaults fall to CPU; to force CPU on a GPU box set `engine: {platform: CPU, device: cpu}` |
+
+Check [NVIDIA's driver/runtime compatibility requirements](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html)
+and the installed runtime; PTX kernel requirements can be stricter than minor-version compatibility.
 
 Keep `engine.md_precision: auto` (= `double` for an ML/MM run): mixed/single OpenMM precision NaNs the
 ML/MM MD. fescape is idempotent, so if a stage is interrupted (e.g. a transient OpenCL crash) just re-run —

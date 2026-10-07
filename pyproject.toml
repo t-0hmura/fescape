@@ -33,7 +33,7 @@ md = ["openmm>=8.6.1", "openmmml>=1.8", "parmed>=4.3.1", "pymbar>=4.0.3", "netCD
 # ML-backend extras; the md extra supplies OpenMM and analysis/trajectory dependencies.
 mace = ["mace-torch>=0.3.16"]         # MACE backend
 uma = ["fairchem-core>=2.23.0"]         # UMA backend (needs e3nn>=0.5 -> its own env; see environment-uma.yml)
-orb = ["orb-models>=0.7.0"]                 # ORB backend (no e3nn pin; rides either env)
+orb = ["orb-models>=0.7.0"]                 # ORB backend (separate nvalchemi requirement; environment-orb.yml)
 
 [project.scripts]
 fescape = "fescape.cli:main"

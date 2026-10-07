@@ -59,6 +59,12 @@ class SMwSTRunner:
         self.image_states: List[object] = []
         self.image_cvs = np.empty((0, len(cvset)), dtype=float)
         self.history: List[IterDiag] = []
+    def max_swarm_steps(self) -> int:
+        """MD-step budget for all iterations, including each trajectory's equilibration."""
+        equil, swarm = int(self.sw["equil_steps"]), int(self.sw["swarm_steps"])
+        return int(self.cfg["n_iterations"]) * len(self.string.images) * (
+            equil + int(self.sw["n_swarm"]) * (equil + swarm))
+
     def _assert_optimizable(self) -> None:
         """Refuse to *optimize* a string that cannot move. Checked in run(), NOT in __init__: the umbrella
         stage legitimately constructs this runner for `initialize()` alone (chained restrained
