@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "Takuto Omura" }]
+authors = [{ name = "Takuto Ohmura" }]
 keywords = ["molecular-dynamics", "free-energy", "string-method", "ML/MM", "enzyme", "pipeline", "PMF"]
 classifiers = [
     "Programming Language :: Python :: 3",

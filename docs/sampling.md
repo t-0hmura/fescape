@@ -11,7 +11,7 @@ maximum on that path still needs adequate equilibrium sampling and a dynamical a
 
 Use **committor** to release multiple configurations from that region and estimate the probability of
 reaching the product basin before the reactant basin. This checks the dynamics of the chosen model and
-basins. A low PMF barrier or successful program exit alone does not establish a transition-state ensemble.
+basins.
 
 ## Run the workflow
 

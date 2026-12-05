@@ -94,7 +94,7 @@ using the selected ML Hamiltonian.
 Production defaults to NVT LangevinMiddle dynamics at 0.5 fs. NPT uses OpenMM's
 MonteCarloBarostat, whose energy-based volume moves also work with ASE potentials.
 ML/MM production uses no holonomic constraints and fully flexible water by default; pure MM keeps rigid water.
-Cell support alone does not establish a potential's density or long-range accuracy.
+Validate the density and long-range behavior of the chosen potential separately.
 
 SMwST updates a string using finite-lag mean swarm drift, then smooths/reparametrizes it.
 Image-displacement convergence is an algorithmic diagnostic. Perpendicular drift is
@@ -120,5 +120,4 @@ near zero and one. The software reports evidence without assigning automatic TSE
 
 The [full-enzyme eSEN-omol paper](https://arxiv.org/html/2609.09293v1) informs pure-ML
 periodic sampling and heterogeneous umbrella strengths. Its reported setup uses ASE/PLUMED,
-BayesWHAM and multiple convergence diagnostics; it does not validate the FEScape integrator,
-ML/MM boundary model or committor criteria. FEScape's default estimator remains MBAR.
+BayesWHAM and multiple convergence diagnostics. FEScape's default estimator remains MBAR.
