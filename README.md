@@ -4,7 +4,7 @@ Molecular dynamics and reaction free-energy sampling with MM, ML, and ML/MM Hami
 
 `string` optimizes a path with swarms of trajectories; `umbrella` samples a fixed path. Both use
 umbrella sampling and MBAR to produce a PMF and candidate barrier structures. `ts` measures
-committors from unbiased trajectories. The [`committor` workflow guide](docs/sampling.md) explains
+committors from unbiased trajectories. The [`committor` workflow guide](https://github.com/t-0hmura/fescape/blob/master/docs/sampling.md) explains
 configuration selection, a preview of the shooting budget, resuming a run, and interpreting the results.
 
 ## Pipeline
@@ -19,7 +19,7 @@ structures at `record_stride`, and leave costly energy readback off unless `ener
 | `fescape ts` | Pointwise committor estimates, confidence intervals and censoring diagnostics for candidate structures; `n_shot_points>1` samples a distribution. |
 
 The MM preparation and the FES methods run on OpenMM, with the SMwST, umbrella/MBAR and committor
-algorithms built in ([DESIGN.md](docs/DESIGN.md)).
+algorithms built in ([DESIGN.md](https://github.com/t-0hmura/fescape/blob/master/docs/DESIGN.md)).
 
 > **Choosing `intermediates` / `reaction_path`.** The initial path passes through the given CV waypoints or
 > intermediate structures (periodic CVs are handled). `string` intermediates should therefore be low-energy
@@ -291,7 +291,7 @@ of the ML–MM displacement. Link-capable development
 installations use native link-site construction; stable OpenMM-ML installations use the included
 upstream backport. Both modes use OpenMM virtual sites for cap placement and force propagation.
 `oniom` retains all boundary-crossing MM bonded terms; `qmmm` uses the upstream cap-based
-removal rules. Their boundary and periodic conventions are described in [DESIGN.md](docs/DESIGN.md).
+removal rules. Their boundary and periodic conventions are described in [DESIGN.md](https://github.com/t-0hmura/fescape/blob/master/docs/DESIGN.md).
 
 Spatial CVs, bias forces and geometric selections use the simulation cell. Bonded molecules are
 made whole before MM evaluation, and isolated ML components are co-imaged. Periodic ML receives
@@ -358,4 +358,4 @@ sampling, without committor validation. FEScape retains decorrelation-aware MBAR
 
 ## License
 
-MIT. The OpenMM-ML backport retains its upstream license and [source provenance](src/fescape/_vendor/openmmml/PROVENANCE.md).
+MIT. The OpenMM-ML backport retains its upstream license and [source provenance](https://github.com/t-0hmura/fescape/blob/master/src/fescape/_vendor/openmmml/PROVENANCE.md).
