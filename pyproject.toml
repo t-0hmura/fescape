@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fescape"
 version = "0.1.0"
-description = "Molecular dynamics and reaction free-energy sampling with MM, ML, and ML/MM Hamiltonians"
+description = "Molecular dynamics and reaction free-energy sampling with MM-only, ML-only, ML/MM Hamiltonians"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"

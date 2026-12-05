@@ -2,7 +2,7 @@
 
 [English](README.md) | 日本語
 
-MM・ML・ML/MM の Hamiltonian による分子動力学（MD）と、反応の自由エネルギーのサンプリングを行います。
+MM のみ・ML のみ・ML/MM の Hamiltonian による分子動力学（MD）と、反応の自由エネルギーのサンプリングを行います。
 
 `string` は軌跡の swarm で経路を最適化し、`umbrella` は固定した経路に沿ってサンプリングします。どちらも
 umbrella sampling と MBAR で PMF と障壁の候補構造を求めます。`ts` は、バイアスのない軌跡から committor を

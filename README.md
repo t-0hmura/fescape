@@ -2,7 +2,7 @@
 
 English | [日本語](https://github.com/t-0hmura/fescape/blob/master/README.ja.md)
 
-Molecular dynamics and reaction free-energy sampling with MM, ML, and ML/MM Hamiltonians.
+Molecular dynamics and reaction free-energy sampling with MM-only, ML-only, ML/MM Hamiltonians.
 
 `string` optimizes a path with swarms of trajectories; `umbrella` samples a fixed path. Both use
 umbrella sampling and MBAR to produce a PMF and candidate barrier structures. `ts` measures
