@@ -1,5 +1,7 @@
 # FEScape
 
+English | [日本語](https://github.com/t-0hmura/fescape/blob/master/README.ja.md)
+
 Molecular dynamics and reaction free-energy sampling with MM, ML, and ML/MM Hamiltonians.
 
 `string` optimizes a path with swarms of trajectories; `umbrella` samples a fixed path. Both use
@@ -62,12 +64,12 @@ editable mode, so run them from a clone:
 conda env create -f environment.yml     # or environment-uma.yml / environment-orb.yml
 ```
 
-Without a clone, install the CUDA OpenMM extra and then a local fescape wheel or sdist with the
-extras you need (shown here for MACE):
+Without a clone, install the CUDA OpenMM extra and then fescape from PyPI with the extras you need
+(shown here for MACE):
 
 ```bash
 pip install "openmm[cuda13]>=8.6.1"
-pip install "./fescape-0.1.0-py3-none-any.whl[md,mace]"
+pip install "fescape[md,mace]"
 ```
 
 The environment files select OpenMM's CUDA 13 plugin, matching the current PyTorch GPU stack.
