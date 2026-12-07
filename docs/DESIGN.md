@@ -7,7 +7,7 @@ MM, ML and ML/MM share the same engine/CV/state interface. `string`, `umbrella`,
 and unbiased `md` use that interface; algorithms import heavy dependencies lazily.
 
 A run specifies atom identities, an initial cell and coordinates, electronic state,
-physical mode and calculator. MM/MLMM additionally require an AMBER parameter topology.
+modeling mode and calculator. MM/MLMM additionally require an AMBER parameter topology.
 Pure ML accepts PDB/mmCIF atom identities without parameterization. MM virtual sites are
 supported outside an ML region; pure ML and ML-region selections require physical atoms.
 

@@ -57,7 +57,8 @@ def test_precision_rejects_garbage():
 
 def test_default_precision_is_fp32_for_md():
     # fescape defaults every backend to fp32 for MD (no Hessian); fp64 stays available via engine.precision.
-    assert DEFAULT_PRECISION == {"mace": "fp32", "uma": "fp32", "orb": "fp32"}
+    # gpu4pyscf DFT runs only in fp64.
+    assert DEFAULT_PRECISION == {"mace": "fp32", "uma": "fp32", "orb": "fp32", "dft": "fp64"}
 
 
 # --- resolve_model (default aligned with p2r; explicit passes through) --------------------------
@@ -134,7 +135,7 @@ def test_build_ase_calculator_propagates_mlip_compile(monkeypatch, mlip, builder
 
     monkeypatch.setattr(backends, builder_name, fake)
     build_ase_calculator(mlip, mlip_compile=True)
-    assert seen["args"][-1] is True
+    assert seen["args"][{"mace": 3, "uma": 4, "orb": 3}[mlip]] is True
 
 
 @pytest.mark.parametrize("compile_requested", [False, True])
@@ -164,8 +165,43 @@ def test_uma_settings_do_not_depend_on_upstream_named_preset(monkeypatch, compil
     settings = seen["inference_settings"]
     assert settings.compile is compile_requested
     assert settings.base_precision_dtype == dtype
-    assert settings.tf32 is False
+    assert settings.tf32 is False and settings.nitro is False
+    # fairchem's full-FP32 fast path: merged MoLE experts, no activation checkpointing.
+    assert settings.merge_mole is True and settings.activation_checkpointing is False
     assert result[1] == "omol"
+    backends._build_uma("uma-s-1p2p1", "fp32", "cpu", "omol", False, True)
+    assert seen["inference_settings"].nitro is True and seen["inference_settings"].tf32 is True
+
+
+def test_mace_uses_cuequivariance_and_skips_stress(monkeypatch):
+    import sys
+    from types import ModuleType
+    import fescape.backends as backends
+
+    seen = {}
+    module = ModuleType("mace.calculators")
+    module.mace_omol = lambda **kwargs: seen.update(kwargs) or "calc"
+    module.mace_mp = module.mace_off = module.mace_omol
+    monkeypatch.setitem(sys.modules, "mace", ModuleType("mace"))
+    monkeypatch.setitem(sys.modules, "mace.calculators", module)
+    monkeypatch.setattr(backends, "_resolve_device", lambda device: device)
+    assert backends._build_mace("MACE-OMOL-0", "fp32", "cuda", False, True) == "calc"
+    assert seen["enable_cueq"] is True and seen["compute_stress"] is False and "compile_mode" not in seen
+    backends._build_mace("MACE-OMOL-0", "fp32", "cpu", True, "auto")
+    assert seen["enable_cueq"] is False and seen["compile_mode"] == "default"
+
+
+def test_mlip_acceleration_settings_are_validated():
+    validate_engine({"mlip": "mace", "mace_cueq": True})
+    validate_engine({"mlip": "uma", "ml_model": "uma-s-1p2p1", "uma_nitro": True})
+    for bad, match in (({"mlip": "mace", "mace_cueq": "yes"}, "mace_cueq"),
+                       ({"mlip": "uma", "mace_cueq": True}, "mace_cueq"),
+                       ({"mlip": "uma", "uma_nitro": True}, "uma-s-1p2p1"),
+                       ({"mlip": "mace", "uma_nitro": True}, "uma_nitro"),
+                       ({"mlip": "uma", "ml_model": "uma-s-1p2p1", "uma_nitro": True, "precision": "fp64"},
+                        "TF32")):
+        with pytest.raises(ValueError, match=match):
+            validate_engine(bad)
 
 
 # --- build_ase_calculator ----------------------------------------------------------------------

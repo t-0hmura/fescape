@@ -231,6 +231,37 @@ def test_nonmechanical_embedding_rejected_at_config_load(tmp_path):
         })))
 
 
+def test_dft_qmmm_defaults_to_electrostatic_embedding(tmp_path):
+    cfg = load_config(_write(tmp_path, _min_cfg(engine={"mlip": "dft", "charge": 0})))
+    assert cfg["engine"]["embedding"] == "electrostatic"
+    cfg = load_config(_write(tmp_path, _min_cfg(engine={"mlip": "dft", "charge": 0, "embedding": "mechanical",
+                                                        "dft": {"conv_tol": 1e-9}})))
+    assert cfg["engine"]["embedding"] == "mechanical"
+
+
+@pytest.mark.parametrize("engine, match", [
+    ({"mlip": "dft", "precision": "fp32"}, "fp64"),
+    ({"mlip": "dft", "mlip_compile": True}, "mlip_compile"),
+    ({"mlip": "dft", "ml_model": "wb97m-v"}, "functional/basis"),
+    ({"mlip": "dft", "dft": {"conv_tol": -1}}, "conv_tol"),
+    ({"mlip": "dft", "dft": {"basis": "def2-svp"}}, "engine.dft"),
+    ({"mlip": "dft", "device": "cpu"}, "device"),
+    ({"mlip": "dft", "embedding": "electrostatic", "ml_long_range": True, "method": "qmmm"}, "ml_long_range"),
+    ({"mlip": "uma", "dft": {"conv_tol": 1e-9}}, "engine.dft"),
+    ({"mlip": "dft", "dft": {"solvent": "water"}}, "QM-only"),
+    ({"mlip": "dft", "dft": {"solvent_model": "cosmo"}}, "solvent_model"),
+])
+def test_dft_engine_settings_rejected_at_config_load(tmp_path, engine, match):
+    with pytest.raises(ValueError, match=match):
+        load_config(_write(tmp_path, _min_cfg(engine={"charge": 0, **engine})))
+
+
+def test_dft_implicit_solvent_accepted_for_qm_only(tmp_path):
+    cfg = load_config(_write(tmp_path, _min_cfg(engine={"mlip": "dft", "mode": "ml", "charge": 0,
+                                                        "dft": {"solvent": "water", "solvent_model": "pcm"}})))
+    assert cfg["engine"]["dft"] == {"solvent": "water", "solvent_model": "pcm"}
+
+
 def test_method_unknown_rejected(tmp_path):
     with pytest.raises(ValueError, match="method"):
         load_config(_write(tmp_path, _min_cfg(engine={"method": "bogus"})))

@@ -49,6 +49,7 @@ FEScape には Python 3.12 以上が必要です。ML のバックエンドご�
 - `environment.yml`：**MACE**（MACE が必要とする版の e3nn）。
 - `environment-uma.yml`：**UMA**（FAIR-Chem が対応する版の NumPy・PyTorch。UMA の重みには HuggingFace の token が必要）。
 - `environment-orb.yml`：**ORB**（ORB が必要とする版の nvalchemi-toolkit-ops）。
+- `environment-qm.yml`：QM-only と QM/MM の MD に使う **gpu4pyscf の DFT**（CUDA の GPU のみ）。
 
 MACE と UMA は異なる版の e3nn を必要とします。現在の UMA と ORB も、互いに両立しない版の
 nvalchemi-toolkit-ops を必要とします。これらのファイルは、現在対応している依存パッケージを pip でインストールします。
@@ -67,6 +68,18 @@ clone しない場合は、OpenMM の CUDA extra をインストールしてか�
 ```bash
 pip install "openmm[cuda13]>=8.6.1"
 pip install "fescape[md,mace]"
+```
+
+gpu4pyscf の DFT には extra の `qm-cuda13`（CUDA 12 の環境では `qm-cuda12`）を使います。例：
+`pip install "fescape[md,qm-cuda13]"`。
+
+PyPI の OpenMM 8.6.1 の Linux 版は glibc 2.34 以上（Ubuntu 22.04・RHEL 9 以降）が必要です。RHEL 8 など古いシステムでは、
+先に conda-forge から OpenMM を入れ、その後 pip で fescape を入れてください。
+
+```bash
+conda create -n fescape -c conda-forge python=3.12 "openmm>=8.6.1" cuda-version=12.9 pip
+conda activate fescape
+pip install "fescape[md,mace]"   # gpu4pyscf: "fescape[md,qm-cuda12]"
 ```
 
 環境のファイルは、現在の PyTorch の GPU 版に合わせて OpenMM の CUDA 13 の plugin を選びます。
@@ -160,7 +173,7 @@ string の初期構造の準備で `16 × (2000 + 2000) = 64,000` step（0.032 n
 | `md.*` | MM による準備：`minimize` / `equilibrate`（NVT→NPT、拘束を段階的に弱める） / `release` |
 | `md.freeze_ml_region` | MM による準備の**全体**で反応する領域を固定し（質量 0）、溶媒だけを緩和させます（既定は `true`）。固定しないと、MM だけの準備で、まだ形成されていない結合の原子間距離が MM の平衡長まで縮みます。`false` では、代わりに `md.ml_restraint_k` の弱い拘束を使います |
 | `md.restraints` | MM による準備中の任意の距離拘束：`[{atoms: [i,j], k, r0?}]`。`r0` の既定値は、各端点の入力での距離です |
-| `engine` | `mlip`（`mace`\|`uma`\|`orb`\|`mm`）、`method`（`oniom`\|`qmmm`）、`embedding`（`mechanical`）、`ml_model`、`charge`/`spin`（ML 領域の合計）、`precision`、`mlip_compile`、`md_precision`、`platform`、`temperature_K`。下の **バックエンド** を参照してください |
+| `engine` | `mlip`（`mace`\|`uma`\|`orb`\|`dft`\|`mm`）、`method`（`oniom`\|`qmmm`）、`embedding`（`auto`\|`mechanical`\|`electrostatic`）、`ml_model`、`charge`/`spin`（ML 領域の合計）、`precision`、`mlip_compile`、`mace_cueq`、`uma_nitro`、`md_precision`、`platform`、`temperature_K`、`dft`（gpu4pyscf の設定）。下の **バックエンド** と **gpu4pyscf による QM** を参照してください |
 | `engine.constraints` / `engine.rigid_water` | ML/MM の本計算の既定は `constraints: None` と `rigid_water: auto`（ML/MM と ML では `false`）で、既定の時間刻み 0.5 fs ではすべての水が柔軟です。`auto` は、MM のみの計算では剛体の水を使います。明示した値はそのとおりに使われ、`engine.json` に記録され、ML/MM では警告が出ます。MM による端点の準備（`md.*`）は、既定で SHAKE と剛体の水を使い、時間刻みは 2 fs です。以前の既定（剛体の水）で採取した string/umbrella の結果は、新しい既定で shooting する前に計算し直す必要があります |
 | `swarm.initialize_method` | 初期構造の準備の方法。既定は `steered_md` で、`minimize` を明示して選ぶこともできます |
 | `swarm.equil_steps` / `n_swarm` | 開始構造ごとに行う拘束つき平衡化の step 数と、image ごとの軌跡の数。各軌跡では拘束を外す前にそれぞれの開始構造を平衡化するので、拘束つきの step は 1 反復・1 image あたり合計 `(n_swarm + 1) * equil_steps` になります |
@@ -191,18 +204,20 @@ ML のバックエンドはどれも、エネルギーと力を返す ASE の ca
 
 既定の `method: oniom, embedding: mechanical` は、MM の項を式の上で打ち消して評価するため、減算型の ONIOM を
 そのまま計算したときに生じる大きな中間の力 `MM(real) − MM(model)` を避けられます。`method: qmmm` では、上流の
-link-H による mechanical embedding を使えます。どちらも fixed と scaled の link に対応します。embedding は mechanical embedding のみに対応します。
+link-H による mechanical embedding を使えます。どちらも fixed と scaled の link に対応します。MLIP は
+mechanical embedding を使い、`mlip: dft` では electrostatic embedding も使えます（**gpu4pyscf による QM** を参照）。
 
 | `mlip` | ライブラリ | 既定の `ml_model`（選択可能なモデル） | 既定の `precision` |
 |---|---|---|---|
 | `mace` | mace-torch | `MACE-OMOL-0`（ほかに `off:small…`、`mp:medium`、手元の `.model`） | `fp32` |
 | `uma`（既定） | fairchem-core | `uma-s-1p2`（ほかに `uma-s-1p1`、`uma-m-1p1`）。HuggingFace の token が必要 | `fp32` |
 | `orb` | orb-models | `orb_v3_conservative_omol`（conservative のモデルのみ） | `fp32` |
+| `dft` | gpu4pyscf | `wb97m-v/def2-svp`（任意の `汎関数/基底`） | `fp64` |
 | `mm` | —（MM のみ） | — | — |
 
 `engine.mlip` を省くと、fescape は `uma`（`uma-s-1p2`）を使います。
 
-- **`precision`**（MLIP のモデルの精度）：`auto` \| `fp32` \| `fp64`。**`auto` はどのバックエンドでも `fp32` です。**
+- **`precision`**（MLIP のモデルの精度）：`auto` \| `fp32` \| `fp64`。**`auto` はどの MLIP でも `fp32` です**（`dft` は `fp64` で計算します）。
   step ごとの計算時間の大半は MLIP の順伝播が占めます（PythonForce の受け渡しと MM の箱の計算は 1 step の約 5–9 %）。
   **fp32 の順伝播は fp64 より約 1.6 倍（MACE-OMOL）から 2.3 倍（ORB）速く**、力の誤差は最大の力に対して 0.002 %（MACE）と
   0.045 %（ORB）です。fescape は有限差分による Hessian を計算しないので、MD の既定は fp32 です。より高い精度の順伝播には
@@ -211,8 +226,60 @@ link-H による mechanical embedding を使えます。どちらも fixed と s
 - **`md_precision`**（OpenMM の *platform* の精度。モデルの精度とは別）：`auto` \| `double` \|
   `mixed` \| `single`。`auto` は、ML/MM の計算では `double`（mixed と single の精度では ML/MM の MD で NaN が出ます）、
   MM のみの `mm` の計算では `mixed` です。
+- **MLIP の kernel**（モデルの精度は同じ）：`mace_cueq: auto` は、`cuequivariance-torch` とその CUDA の演算が入っていれば、
+  CUDA 上の MACE に NVIDIA cuEquivariance の kernel を使います（`mace` の extra で入ります）。`true` はそれらを必須にし、
+  `false` は使いません。UMA は mixture-of-linear-experts の重みを統合し、activation checkpointing を使わずに動きます。
+  `uma_nitro: true` は `ml_model: uma-s-1p2p1` に FAIR-Chem の Nitro の kernel を使います。Nitro は TF32 の行列積を使うため、
+  `uma_nitro` の既定は off です。水中の 151 原子の ML 領域（RTX A4000）では、fp32 の ML/MM の 1 step が fescape 0.1.0 と
+  比べて、MACE-OMOL で 177 ms から 69 ms、UMA で 122 ms から 54 ms になり、ML の力の差は 6×10⁻⁶ eV/Å 以内です。
+  Nitro を使うと UMA の 1 step は 54 ms から 36 ms になり、力の差は最大 6×10⁻⁴ eV/Å です。
 - **`mlip: mm`** は箱の全体を AMBER（MM）で計算します。ML 領域も ML の環境も不要で、ML 領域を置くには大きすぎる系や、
   CV に沿った配座だけの自由エネルギーに使います。MM の topology は固定なので、`mm` の計算では**結合の形成も切断もできません**。
+
+### gpu4pyscf による QM
+
+`engine.mlip: dft` は、MLIP の代わりに CUDA の GPU 上で gpu4pyscf の密度汎関数理論（DFT）を使います。
+`engine.mode: ml` で QM-only、`mode: mlmm` で QM/MM の MD になり、`ml_region`、`charge`、`spin`、link-H の境界は
+MLIP と同じように働きます。`engine.ml_model` には計算レベルを `汎関数/基底`（既定 `wb97m-v/def2-svp`）の形で書き、
+スピン多重度が 1 より大きいときは非制限 Kohn–Sham 法を使います。
+
+QM/MM の既定は **electrostatic embedding**（`embedding: auto`）です。QM の電子密度と原子核は、gpu4pyscf の Ewald 和による
+QM/MM（[Li and Chan, *J. Chem. Theory Comput.* 2025](https://doi.org/10.1021/acs.jctc.4c01698)）で周期箱のすべての MM 電荷と
+相互作用します。MM の NonbondedForce には、QM–MM の Lennard-Jones 項と MM–MM のすべての項が残ります。QM 原子は MM の電荷を
+持たず、QM 領域と結合した MM 原子は、その電荷を同じ残基の結合相手の MM 原子へ等分して渡します。`embedding: mechanical`
+では、MLIP と同じく、QM の計算に MM の電荷を入れません。どちらの embedding でも、結合項は `method`（`oniom` または `qmmm`）に従います。
+
+箱が無い場合、QM-only の MD は孤立した分子・クラスタを扱います。周りに連続誘電体の溶媒を置くこともでき、
+`dft: {solvent: water}` で SMD、`solvent_model: pcm` で溶媒の誘電率を使う C-PCM になります。QM/MM（溶媒は MM の水）と
+周期系では `solvent` を指定できません。
+
+箱がある場合、QM-only の MD は Γ 点の周期 DFT になり、`ml_model` の指定が必須です。gpu4pyscf 1.9.3 には、周期系での
+VV10（ωB97M-V などの非局所相関）と分散補正（`-d3bj`、`-d4`）の勾配が無いため、`ml_model` を省いた場合と、これらを含む
+汎関数を指定した場合は、fescape が止まります。GGA・meta-GGA・混成汎関数と HF は使えます。基底には GTH の基底と
+擬ポテンシャルを使ってください（例：`ml_model: pbe/gth-dzvp` と `dft: {pseudo: gth-pbe}`）。def2-SVP のような全電子の基底では、
+水 2 分子でも GPU のメモリ（16 GB）が不足しました。既定の `density_fit: auto` では、厳密な交換を含まない汎関数は multigrid で
+積分し、HF と混成汎関数は密度近似を使います。7.5 Å の箱に入れた水 11 分子では、RTX 5080 で 1 回のエネルギーと力の計算に
+PBE で 2.4 秒、PBE0 で 240 秒かかりました。
+
+```yaml
+engine:
+  mode: mlmm
+  mlip: dft
+  ml_model: wb97m-v/def2-svp
+  charge: 0
+  spin: 1
+  dft:                       # optional; defaults shown
+    density_fit: auto        # on; for a periodic cell, see above
+    conv_tol: 1.0e-10        # Hartree
+    conv_tol_grad: 1.0e-6
+    dm_extrapolation: aspc   # initial density from the previous four steps | previous | none
+    mm_charges: gaussian     # Gaussian MM charges with covalent-radius widths | point
+    rcut_hcore_ang: auto     # exact MM potential radius; auto = QM radius + 10 Å (≥ 12 Å)
+```
+
+SCF と Ewald 和の既定は Li and Chan（2025）に合わせています。QM 領域の周期像はどれも、QM の中心から `rcut_hcore_ang` より
+遠くにある必要があり、近い場合は fescape がメッセージを出して止まります。外挿した密度からも新しい初期密度からも SCF が
+収束しない場合も、計算を止めます。
 
 ### ML 領域
 
@@ -269,13 +336,13 @@ MBAR の最終処理は、確認に通らないと結果を書きません。相
 指定した反応 segment の PMF がまだ端で最大になっている場合には、`fes.npz` も TS の出力も書きません。
 失敗した window か経路を延長または細分してから、もう一度集計してください。障壁を得るためにこれらの確認を緩めないでください。
 
-## 計算のモード
+## モデルの切り替え
 
 | `engine.mode` | Hamiltonian | 入力 |
 |---|---|---|
 | `mm` | PME を用いた AMBER の力場 | パラメータの topology と、周期箱の情報を含む座標 |
 | `ml` | すべての実在する原子を扱う ML の calculator（現在の周期セルを渡す） | PDB/mmCIF、または topology と座標。全電荷を明示 |
-| `mlmm` | 選んだ原子が変わらない ML の部分集合を AMBER/PME に埋め込む mechanical embedding | パラメータの topology、座標、`ml_region` |
+| `mlmm` | 選んだ原子が変わらない ML の部分集合を AMBER/PME に埋め込む mechanical embedding（`mlip: dft` では electrostatic embedding） | パラメータの topology、座標、`ml_region` |
 
 `mode: auto` は、`mlip: mm` では MM を、それ以外では ML/MM を選びます。ML のみの計算では、MM の非結合項、
 MM の拘束、MM の仮想サイトを加えません。extra point の粒子を含む入力は、ML のみを選ぶ前に、その粒子を実在する原子に

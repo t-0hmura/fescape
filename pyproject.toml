@@ -34,9 +34,12 @@ Repository = "https://github.com/t-0hmura/fescape"
 dev = ["pytest>=9.1.1"]
 md = ["openmm>=8.6.1", "openmmml>=1.8", "parmed>=4.3.1", "pymbar>=4.0.3", "netCDF4>=1.7.4", "matplotlib>=3.11.2"]
 # ML-backend extras; the md extra supplies OpenMM and analysis/trajectory dependencies.
-mace = ["mace-torch>=0.3.16"]         # MACE backend
-uma = ["fairchem-core>=2.23.0"]         # UMA backend (needs e3nn>=0.5 -> its own env; see environment-uma.yml)
+mace = ["mace-torch[cueq,cueq-cuda-12]>=0.3.17"]   # MACE backend + cuEquivariance kernels for PyPI's CUDA 12 torch
+uma = ["fairchem-core>=2.26.0"]         # UMA backend (needs e3nn>=0.5 -> its own env; see environment-uma.yml)
 orb = ["orb-models>=0.7.0"]                 # ORB backend (separate nvalchemi requirement; environment-orb.yml)
+# gpu4pyscf DFT for QM-only and QM/MM (CUDA GPU only); choose the wheel of the CUDA runtime.
+qm-cuda12 = ["gpu4pyscf-cuda12x>=1.9.3", "cupy-cuda12x[ctk]>=14"]
+qm-cuda13 = ["gpu4pyscf-cuda13x>=1.9.3", "cupy-cuda13x[ctk]>=14"]
 
 [project.scripts]
 fescape = "fescape.cli:main"

@@ -15,7 +15,7 @@ from .defaults import (MD_KW, ENGINE_KW, SMWST_KW, SWARM_KW, FES_KW, COMMITTOR_K
 # `engine: {charg: -2}` leaves engine.charge at 0 -> wrong electronics, no error). Union both default
 # modules (defaults.* drives config; engine_defaults.* drives the engine/FES cores) so every real key is
 # accepted. The engine block also accepts these runtime keys the default dicts don't enumerate.
-_ENGINE_EXTRA = {"ml_model", "charge", "spin", "task", "device", "nonbonded_method", "backend", "method"}
+_ENGINE_EXTRA = {"ml_model", "charge", "spin", "task", "device", "nonbonded_method", "backend", "method", "dft"}
 _CV_ARITY = {"distance": (1, 2), "distance_difference": (2, 2), "torsion": (1, 4), "coordination": (None, 2)}
 
 
@@ -211,6 +211,8 @@ def load_config(path: str, *, require_product: bool = True) -> Dict[str, Any]:
     cfg["md"] = deep_merge(MD_KW, cfg.get("md"))
     cfg["engine"] = deep_merge(ENGINE_KW, cfg.get("engine"))
     cfg["engine"]["mode"] = mode
+    from .backends import resolve_embedding
+    cfg["engine"]["embedding"] = resolve_embedding(cfg["engine"])
     prep = cfg["md"].get("preparation", "auto")
     if prep == "auto":
         prep = "input" if mode == "ml" else "mm"

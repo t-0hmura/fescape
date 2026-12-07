@@ -1,4 +1,4 @@
-"""Lazy ASE energy/force calculator factories for MACE, UMA and conservative ORB.
+"""Lazy ASE energy/force calculator factories for MACE, UMA, conservative ORB and gpu4pyscf DFT.
 
 The MD engine selects the physical MM, ML or ML/MM Hamiltonian independently.
 Charge and spin multiplicity are supplied through ASE atoms.info by the force
@@ -6,25 +6,32 @@ adapter. Model precision and OpenMM integration precision are separate settings.
 """
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, Optional
 
 # ``mm`` = pure MM (no ML potential): run the box entirely at the MM (AMBER) level, for a system too large
 # for an ML region or a purely conformational free energy. The MM topology is fixed, so an ``mm`` run
 # cannot make or break a bond — it samples/reweights along the CVs at MM level only.
-VALID_MLIPS = ("mace", "uma", "orb", "mm")
+# ``dft`` = gpu4pyscf DFT (fescape.qm) in place of an MLIP: QM-only with engine.mode ml, QM/MM with mlmm.
+VALID_MLIPS = ("mace", "uma", "orb", "dft", "mm")
 
 # Backend default model — aligned with pdb2reaction.
 DEFAULT_MODEL: Dict[str, str] = {
     "mace": "MACE-OMOL-0",
     "uma": "uma-s-1p2",
     "orb": "orb_v3_conservative_omol",
+    "dft": "wb97m-v/def2-svp",  # functional/basis; = fescape.qm.DEFAULT_FUNC_BASIS (pdb2reaction's DFT default)
 }
+
+# The one released checkpoint UMA Nitro serves (fairchem.core.units.mlip_unit.api.inference.NITRO_CHECKPOINT).
+UMA_NITRO_MODEL = "uma-s-1p2p1"
 
 # Backend default MLIP precision (resolved from the ``"auto"`` token). fescape runs pure MD, not a
 # finite-difference Hessian (the reason pdb2reaction defaults MACE/ORB to fp64), and fp32 is ~1.6x (MACE) /
 # ~2.3x (ORB) faster with negligible force error — so every backend defaults to fp32. fp32 maps per backend:
 # MACE default_dtype float32, ORB float32-high (TF32), UMA fp32. Opt back into fp64 with engine.precision: fp64.
-DEFAULT_PRECISION: Dict[str, str] = {"mace": "fp32", "uma": "fp32", "orb": "fp32"}
+# gpu4pyscf DFT always runs in double precision.
+DEFAULT_PRECISION: Dict[str, str] = {"mace": "fp32", "uma": "fp32", "orb": "fp32", "dft": "fp64"}
 
 # ORB expects orb_models' matmul-precision strings; bare "float32" silently demotes to the slow "highest"
 # mode, so map fp32 -> "float32-high" (mirrors pdb2reaction.backends.orb._PRECISION_ALIASES).
@@ -79,6 +86,8 @@ def resolve_precision(mlip: Optional[str], precision: Optional[str]) -> str:
     p = str(precision or "auto").lower()
     if p == "auto":
         return DEFAULT_PRECISION.get(m, "fp32")
+    if m == "dft" and p == "fp32":
+        raise ValueError("engine.precision fp32 is not available for engine.mlip 'dft' (gpu4pyscf runs in fp64)")
     if p in ("fp32", "fp64"):
         return p
     raise ValueError(f"engine.precision must be 'auto' | 'fp32' | 'fp64', got {precision!r}")
@@ -92,6 +101,24 @@ def resolve_model(mlip: Optional[str], model: Optional[str]) -> Optional[str]:
     if model is None or str(model).strip() in ("", "auto"):
         return DEFAULT_MODEL[m]
     return str(model).strip()
+
+
+def resolve_embedding(engine_cfg: Dict[str, Any]) -> str:
+    """Resolve QM/MM coupling: 'mechanical' | 'electrostatic'.
+
+    ``auto`` selects electrostatic embedding for gpu4pyscf DFT QM/MM (engine.mlip dft with mode mlmm)
+    and mechanical embedding otherwise. Electrostatic embedding is available only for DFT QM/MM.
+    """
+    value = str(engine_cfg.get("embedding", "auto") or "auto").lower()
+    mode = resolve_mode(engine_cfg)
+    qmmm = mode == "mlmm" and resolve_mlip(engine_cfg.get("mlip", "uma")) == "dft"
+    if value == "auto":
+        return "electrostatic" if qmmm else "mechanical"
+    if value not in ("mechanical", "electrostatic"):
+        raise ValueError(f"engine.embedding must be 'auto', 'mechanical' or 'electrostatic', got {value!r}")
+    if value == "electrostatic" and not qmmm:
+        raise ValueError("engine.embedding electrostatic needs engine.mlip: dft with engine.mode: mlmm")
+    return value
 
 
 def resolve_md_precision(engine_cfg: Dict[str, Any]) -> str:
@@ -145,25 +172,52 @@ def validate_engine(engine_cfg: Dict[str, Any]) -> None:
         raise ValueError(f"unknown engine.method {m!r}; use 'oniom' (subtractive, default) or 'qmmm' (additive)")
     if mode == "mlmm" and m == "oniom" and engine_cfg.get("ml_long_range", False):
         raise ValueError("engine.method: oniom requires ml_long_range: false (isolated ML model)")
-    embedding = str(engine_cfg.get("embedding", "mechanical")).lower()
-    if embedding != "mechanical":
-        raise ValueError(f"engine.embedding must be 'mechanical', got {embedding!r}")
+    if resolve_embedding(engine_cfg) == "electrostatic" and engine_cfg.get("ml_long_range", False):
+        raise ValueError("engine.embedding electrostatic requires ml_long_range: false")
     compile_mlip = engine_cfg.get("mlip_compile", False)
     if not isinstance(compile_mlip, bool):
         raise ValueError(f"engine.mlip_compile must be true or false, got {compile_mlip!r}")
-    if mode == "mm" and compile_mlip:
-        raise ValueError("engine.mlip_compile=true is invalid for engine.mlip='mm' (there is no MLIP)")
+    mlip = resolve_mlip(engine_cfg.get("mlip", "uma"))
+    cueq = engine_cfg.get("mace_cueq", "auto")
+    if cueq != "auto" and not isinstance(cueq, bool):
+        raise ValueError(f"engine.mace_cueq must be 'auto', true or false, got {cueq!r}")
+    if cueq is True and mlip != "mace":
+        raise ValueError("engine.mace_cueq: true applies only to engine.mlip: mace")
+    nitro = engine_cfg.get("uma_nitro", False)
+    if not isinstance(nitro, bool):
+        raise ValueError(f"engine.uma_nitro must be true or false, got {nitro!r}")
+    if nitro:
+        model = resolve_model(mlip, engine_cfg.get("ml_model")) if mlip == "uma" else None
+        if mlip != "uma" or (model != UMA_NITRO_MODEL and not os.path.isfile(str(model))):
+            raise ValueError(f"engine.uma_nitro: true needs engine.mlip: uma with ml_model {UMA_NITRO_MODEL} "
+                             "(or a fine-tuned checkpoint of it)")
+        if resolve_precision(mlip, engine_cfg.get("precision")) != "fp32":
+            raise ValueError("engine.uma_nitro runs TF32 kernels and needs engine.precision fp32/auto")
+    if mlip in ("mm", "dft") and compile_mlip:
+        raise ValueError(f"engine.mlip_compile=true is invalid for engine.mlip={mlip!r} (there is no MLIP)")
+    if mlip == "dft":
+        from .qm import resolve_dft_options, split_func_basis
+        split_func_basis(resolve_model(mlip, engine_cfg.get("ml_model")))
+        if resolve_dft_options(engine_cfg.get("dft"))["solvent"] and mode != "ml":
+            raise ValueError("engine.dft.solvent (implicit solvent) applies only to QM-only dynamics "
+                             "(engine.mode: ml); QM/MM has explicit MM solvent")
+        if str(engine_cfg.get("device", "auto")).lower() == "cpu":
+            raise ValueError("engine.mlip 'dft' runs gpu4pyscf and needs engine.device 'auto' or 'cuda'")
+    elif engine_cfg.get("dft") is not None:
+        raise ValueError("engine.dft applies only to engine.mlip: dft")
 
 
 # --- ASE calculator factory (heavy imports local) ----------------------------------------------
 
 def build_ase_calculator(mlip: str, *, model: Optional[str] = None, precision: str = "auto",
-                         device: str = "auto", task: str = "omol", mlip_compile: bool = False):
+                         device: str = "auto", task: str = "omol", mlip_compile: bool = False,
+                         dft: Optional[Dict[str, Any]] = None, mace_cueq="auto", uma_nitro: bool = False):
     """Return an energy+forces ASE calculator for the ML backend.
 
     Charge / spin are NOT passed here: fescape's ML PythonForce (fescape.mlmm.build_ml_force) writes them
     onto the per-step ``atoms.info``, and each calculator (MACE-OMOL, ORB, fairchem UMA) reads
-    ``atoms.info['charge'] / ['spin']`` at evaluation time.
+    ``atoms.info['charge'] / ['spin']`` at evaluation time. ``dft`` holds the engine.dft options of
+    the gpu4pyscf calculator (``model`` is then 'functional/basis').
     """
     m = resolve_mlip(mlip)
     if m == "mm":
@@ -172,11 +226,14 @@ def build_ase_calculator(mlip: str, *, model: Optional[str] = None, precision: s
     mdl = resolve_model(m, model)
     assert mdl is not None  # resolve_model only returns None for 'mm', excluded above
     if m == "mace":
-        return _build_mace(mdl, prec, device, mlip_compile)
+        return _build_mace(mdl, prec, device, mlip_compile, mace_cueq)
     if m == "uma":
-        return _build_uma(mdl, prec, device, task, mlip_compile)
+        return _build_uma(mdl, prec, device, task, mlip_compile, uma_nitro)
     if m == "orb":
         return _build_orb(mdl, prec, device, mlip_compile)
+    if m == "dft":
+        from .qm import build_dft_calculator
+        return build_dft_calculator(mdl, dft, device)
     raise ValueError(f"unknown mlip {mlip!r}")  # pragma: no cover
 
 
@@ -229,21 +286,34 @@ def _mace_off_size_or_none(spec_l: str):
     return None
 
 
-def _build_mace(model: str, precision: str, device: str, mlip_compile: bool = False):
+def resolve_mace_cueq(value, device: str) -> bool:
+    """Use cuEquivariance for MACE: ``auto`` = on for a CUDA device with cuequivariance-torch and its CUDA ops."""
+    if isinstance(value, bool):
+        return value
+    if not str(device).startswith("cuda"):
+        return False
+    import importlib.util
+    return all(importlib.util.find_spec(name) is not None
+               for name in ("cuequivariance_torch", "cuequivariance_ops_torch"))
+
+
+def _build_mace(model: str, precision: str, device: str, mlip_compile: bool = False, cueq="auto"):
     """MACE via mace.calculators: MACE-OMOL (default) / MACE-OFF / MACE-MP / local .model or URL."""
-    import os
     default_dtype = "float64" if precision == "fp64" else "float32"
     dev = _resolve_device(device)
     try:
         from mace.calculators import mace_mp, mace_off, mace_omol
     except Exception as exc:  # pragma: no cover - exercised only with the heavy env
         raise ImportError(
-            "MACE backend needs mace-torch (>=0.3.8): `pip install mace-torch`. Missing: " + str(exc)
+            "MACE backend needs mace-torch (>=0.3.17): `pip install mace-torch`. Missing: " + str(exc)
         ) from exc
 
     spec = str(model).strip()
     spec_l = spec.lower()
+    # MD needs energy and forces only; cuEquivariance replaces e3nn kernels for the same model (MACE turns
+    # torch compilation off when it is on).
     compile_kw = {"compile_mode": "default"} if mlip_compile else {}
+    compile_kw.update(enable_cueq=resolve_mace_cueq(cueq, dev), compute_stress=False)
 
     # Local file / URL FIRST — a local checkpoint may be named 'off-...'/'mace-off...'; it must load as a
     # file, not be shadowed by the MACE-OFF alias guard below.
@@ -277,24 +347,27 @@ def _build_mace(model: str, precision: str, device: str, mlip_compile: bool = Fa
 
 # UMA (fairchem) ----------------------------------------------------------------------------------
 
-def _build_uma(model: str, precision: str, device: str, task: str, mlip_compile: bool = False):
+def _build_uma(model: str, precision: str, device: str, task: str, mlip_compile: bool = False,
+               nitro: bool = False):
     """UMA via fairchem FAIRChemCalculator (an ASE calculator). fp64 uses InferenceSettings(float64)."""
     try:
         from fairchem.core import pretrained_mlip, FAIRChemCalculator
     except ImportError as exc:  # pragma: no cover
         raise ImportError(
-            "UMA backend needs fairchem-core (>=2.23.0) plus a HuggingFace token for the UMA weights: "
+            "UMA backend needs fairchem-core (>=2.26.0) plus a HuggingFace token for the UMA weights: "
             "`pip install fairchem-core`. Missing: " + str(exc)
         ) from exc
 
     dev = _resolve_device(device)
     kwargs: Dict[str, Any] = {"device": dev}
-    # Named upstream presets can change between releases (including enabling compilation). Pass the
-    # user's requested precision/compile setting explicitly for both fp32 and fp64.
+    # Named upstream presets change between releases (fairchem 2.24+ defaults to TF32 Nitro). Pass every
+    # setting explicitly: fairchem's full-FP32 fast path (merged MoLE experts, no activation checkpointing)
+    # with the requested precision and compilation. MoLE merging assumes a fixed composition, charge and
+    # spin, as in MD; fairchem falls back to the unmerged model if they change. Nitro is opt-in TF32.
     from fairchem.core.units.mlip_unit.api.inference import InferenceSettings
     kwargs["inference_settings"] = InferenceSettings(
         compile=mlip_compile, base_precision_dtype="float64" if precision == "fp64" else "float32",
-        tf32=False)
+        tf32=nitro, activation_checkpointing=False, merge_mole=True, nitro=nitro)
     predictor = pretrained_mlip.get_predict_unit(str(model), **kwargs)
     return FAIRChemCalculator(predictor, task_name=str(task))
 

@@ -50,12 +50,15 @@ ENGINE_KW: Dict[str, Any] = {
     "barostat_interval": 25,
     "ml_long_range": False, # qmmm: whether the ML model itself includes Ewald/PME electrostatics
     "link_mode": "fixed",   # oniom/qmmm: fixed ML-H length | scaled ML-MM displacement
-    "mlip": "uma",          # "mace" | "uma" | "orb" | "mm" (pure MM, no ML potential); ML backends
-                            # run through fescape's per-step PythonForce — see fescape.mlmm.
+    "mlip": "uma",          # "mace" | "uma" | "orb" | "dft" | "mm" (pure MM, no ML potential); ML backends
+                            # run through fescape's per-step PythonForce — see fescape.mlmm. "dft" runs
+                            # gpu4pyscf DFT (fescape.qm): QM-only with mode ml, QM/MM with mode mlmm.
     "method": "oniom",     # oniom: retain all boundary MM terms; qmmm: upstream cap-based removal
-    "embedding": "mechanical",  # only supported embedding; retained as an explicit compatibility setting
+    "embedding": "auto",    # auto | mechanical | electrostatic. auto: electrostatic for mlip dft with mode
+                            # mlmm (gpu4pyscf Ewald QM/MM), mechanical otherwise (the only MLIP embedding).
+                            # gpu4pyscf options live in an optional engine.dft mapping (fescape.qm.DFT_KW).
     "ml_model": None,        # backend model name; None => backend default (MACE-OMOL-0 / uma-s-1p2 /
-                             # orb_v3_conservative_omol). See fescape.backends.DEFAULT_MODEL.
+                             # orb_v3_conservative_omol / wb97m-v/def2-svp). See fescape.backends.DEFAULT_MODEL.
     "charge": "auto",        # ML-region TOTAL charge. "auto" derives the integer charge from the
                              # region's residue formal charges (correct for a charged ligand/residue);
                              # an explicit int overrides. Leaving it 0 on a charged region silently ran
@@ -66,6 +69,10 @@ ENGINE_KW: Dict[str, Any] = {
                              # (fescape runs MD, not a Hessian; ~1.6-2.3x faster — fescape.backends.DEFAULT_PRECISION).
     "mlip_compile": False,   # opt in to the backend's supported torch compilation path. Keep off until a
                              # representative GPU benchmark proves warm-step speedup after cold compile cost.
+    "mace_cueq": "auto",     # MACE cuEquivariance kernels: auto (on for CUDA when cuequivariance-torch and
+                             # its CUDA ops are installed) | true | false. Same model, fused GPU kernels.
+    "uma_nitro": False,      # UMA Nitro (fairchem >=2.24): fused TF32 kernels for uma-s-1p2p1 only. Reduced
+                             # precision, so opt-in; the default UMA path stays full FP32.
     "md_precision": "auto",  # OpenMM PLATFORM precision: "auto" | "double" | "mixed" | "single". auto =>
                              # double for ML/MM (mixed/single NaNs the ML/MM MD), mixed for a pure mm run.
     "device": "auto",        # "auto" | "cuda" | "cpu" (MLIP torch device)

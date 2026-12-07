@@ -1,4 +1,4 @@
-"""OpenMM dynamics for MM, periodic ML, and mechanical-embedding ML/MM.
+"""OpenMM dynamics for MM, periodic ML, and ML/MM (mechanical, or electrostatic for gpu4pyscf QM/MM).
 
 All calculator imports are lazy. Input/recorded coordinates retain their original
 atom order; link virtual sites exist only in the OpenMM Context. CV units are
@@ -13,7 +13,8 @@ from typing import List, Optional, Sequence
 
 import numpy as np
 
-from ..backends import build_ase_calculator, resolve_md_precision, resolve_mlip, resolve_mode, resolve_rigid_water, validate_engine
+from ..backends import (build_ase_calculator, resolve_embedding, resolve_md_precision, resolve_mlip, resolve_mode,
+                        resolve_rigid_water, validate_engine)
 from ..cv import CVSet
 from ..engine_defaults import ENGINE_KW, merged
 from .base import MDEngine
@@ -60,6 +61,7 @@ class OpenMMEngine(MDEngine):
         self.ml_atoms = [int(a) for a in ml_atoms]
         self.cfg = merged(ENGINE_KW, engine_kw)
         validate_engine(self.cfg)
+        self.cfg["embedding"] = resolve_embedding(self.cfg)
         self.mode = resolve_mode(self.cfg)
         if self.mode == "mm":
             self.ml_atoms = []
@@ -158,6 +160,9 @@ class OpenMMEngine(MDEngine):
                 raise ValueError("pure ML dynamics requires engine.constraints: None")
             if any(atom.element is None for atom in self.topology.atoms()):
                 raise ValueError("pure ML input must contain physical atoms only; remove MM virtual sites and remap CV indices")
+            if box is not None and resolve_mlip(self.cfg.get("mlip", "uma")) == "dft":
+                from ..qm import check_periodic_dft
+                check_periodic_dft(self.cfg.get("ml_model"), self.cfg.get("dft"))
             self.ml_atoms = list(range(self._input_n_atoms))
             system = self._make_mixed_system(self.topology, None)
         else:
@@ -262,7 +267,8 @@ class OpenMMEngine(MDEngine):
         from importlib.metadata import PackageNotFoundError, version
         from ..backends import resolve_model, resolve_precision
         versions = {}
-        for package in ("fescape", "openmm", "openmmml", "ase", "fairchem-core", "mace-torch", "orb-models"):
+        for package in ("fescape", "openmm", "openmmml", "ase", "fairchem-core", "mace-torch", "orb-models",
+                        "pyscf", "gpu4pyscf-cuda12x", "gpu4pyscf-cuda13x", "gpu4pyscf"):
             try:
                 versions[package] = version(package)
             except PackageNotFoundError:
@@ -279,6 +285,9 @@ class OpenMMEngine(MDEngine):
         if self.mode != "mm":
             model = resolve_model(self.cfg["mlip"], self.cfg["ml_model"])
             result.update(model=model, precision=resolve_precision(self.cfg["mlip"], self.cfg["precision"]))
+            if resolve_mlip(self.cfg["mlip"]) == "dft":
+                from ..qm import resolve_dft_options
+                result["dft"] = resolve_dft_options(self.cfg.get("dft"))
             if model and Path(model).is_file():
                 identity_files["model"] = model
         import hashlib
@@ -351,7 +360,8 @@ class OpenMMEngine(MDEngine):
         calc = build_ase_calculator(
             mlip, model=self.cfg.get("ml_model"), precision=self.cfg.get("precision", "auto"),
             device=self.cfg.get("device", "auto"), task=self.cfg.get("task", "omol"),
-            mlip_compile=self.cfg.get("mlip_compile", False),
+            mlip_compile=self.cfg.get("mlip_compile", False), dft=self.cfg.get("dft"),
+            mace_cueq=self.cfg.get("mace_cueq", "auto"), uma_nitro=self.cfg.get("uma_nitro", False),
         )
         charge, spin = int(self.cfg.get("charge", 0)), int(self.cfg.get("spin", 1))
         method = self.cfg.get("method", "oniom")
@@ -367,7 +377,8 @@ class OpenMMEngine(MDEngine):
             topology, mm_system, self.ml_atoms, calc, charge, spin,
             ml_long_range=self.cfg["ml_long_range"], force_group=31,
             link_mode=self.cfg["link_mode"], method=method,
-            diagnostics=self._oniom_diagnostics if self._force_debug is not None else None)
+            diagnostics=self._oniom_diagnostics if self._force_debug is not None else None,
+            embedding=self.cfg["embedding"])
         return self._system_info["system"]
 
     # --- CV restraint forces ---------------------------------------------------------------------

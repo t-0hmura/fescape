@@ -294,3 +294,11 @@ def test_nonperiodic_ml_seed_roundtrip_preserves_absent_cell(inputs, tmp_path):
         assert not worker.system.usesPeriodicBoundaryConditions()
     finally:
         worker.close()
+
+
+def test_periodic_qm_only_requires_explicit_functional(inputs):
+    pdb, _ = inputs
+    engine = OpenMMEngine(CVSet([], allow_empty=True), str(pdb), [], coords=str(pdb),
+                          engine_kw=dict(mode='ml', mlip='dft', charge=0, spin=1, platform='Reference'))
+    with pytest.raises(ValueError, match='explicit engine.ml_model'):
+        engine.build()

@@ -166,6 +166,129 @@ class _ASEPotential:
         system.addForce(force)
 
 
+class _ElectrostaticPotential(_ASEPotential):
+    """QM potential over the full state: QM atoms and caps, plus every MM charge."""
+
+    callback = None
+
+    def addForces(self, topology, system, atoms, forceGroup, **args):
+        import openmm
+        from .mlmm import _validate_charge_spin
+        from .qm import ElectrostaticCallback
+
+        topology_atoms = list(topology.atoms())
+        selected = list(atoms)
+        included = [topology_atoms[i] for i in selected]
+        if any(atom.element is None for atom in included):
+            raise ValueError("All selected QM atoms must have elements defined; MM virtual sites cannot be QM atoms")
+        numbers = [atom.element.atomic_number for atom in included]
+        _validate_charge_spin(numbers, self.charge, self.spin)
+        self.callback = ElectrostaticCallback(self.calculator, numbers, selected, system.getNumParticles(),
+                                              self.charge, self.spin, self.coordinate_transform)
+        force = openmm.PythonForce(self.callback)
+        force.setForceGroup(forceGroup)
+        force.setUsesPeriodicBoundaryConditions(True)
+        system.addForce(force)
+
+
+def _apply_electrostatic_embedding(result, topology, selected, links, callback, options) -> dict:
+    """Move QM-MM electrostatics from the MM NonbondedForce into the QM Hamiltonian.
+
+    QM atoms, QM-region virtual sites and caps get zero MM charge; their Lennard-Jones
+    parameters stay.  Each boundary MM atom (M1) gets zero charge, and its charge is
+    shared equally among its bonded MM neighbours of the same residue (all bonded MM
+    neighbours when the residue has none), so the MM charge total is unchanged.
+    Exception charge products are rebuilt from the new charges with each pair's
+    original scaling.  The remaining nonzero MM charges are handed to the QM callback.
+    """
+    from collections import defaultdict
+
+    import openmm
+    from ase.data import covalent_radii
+    from openmm import unit
+
+    system = result["system"]
+    mapping = list(result["oldToNew"])
+    forces = [f for f in system.getForces() if isinstance(f, openmm.NonbondedForce)]
+    if len(forces) != 1:
+        raise ValueError("electrostatic QM/MM needs exactly one NonbondedForce in the MM System")
+    nonbonded = forces[0]
+    n = system.getNumParticles()
+    e2 = unit.elementary_charge
+    old = np.array([nonbonded.getParticleParameters(i)[0].value_in_unit(e2) for i in range(n)])
+    new = old.copy()
+    selected_set = set(selected)
+    qm = {mapping[i] for i in selected}
+    caps = set(range(n)) - set(mapping)
+    new[sorted(qm | caps)] = 0.0
+    atoms = list(topology.atoms())
+    bonded = defaultdict(set)
+    for a, b in topology.bonds():
+        bonded[a.index].add(b.index)
+        bonded[b.index].add(a.index)
+    boundary = sorted({mm for _, mm in links})
+    boundary_set = set(boundary)
+    shifts = []
+    for m1 in boundary:
+        candidates = [k for k in sorted(bonded[m1]) if k not in selected_set and k not in boundary_set]
+        same = [k for k in candidates if atoms[k].residue is atoms[m1].residue]
+        receivers = same or candidates
+        if not receivers:
+            raise ValueError(f"boundary MM atom {m1} has no bonded MM atom to take its charge")
+        share = old[mapping[m1]] / len(receivers)
+        new[mapping[m1]] = 0.0
+        for k in receivers:
+            new[mapping[k]] += share
+        shifts.append(dict(m1=int(m1), charge=float(old[mapping[m1]]), receivers=[int(k) for k in receivers],
+                           same_residue=bool(same)))
+    changed = set(np.flatnonzero(new != old).tolist())
+    for i in changed:
+        _, sigma, epsilon = nonbonded.getParticleParameters(i)
+        nonbonded.setParticleParameters(i, float(new[i]), sigma, epsilon)
+    fallback = 0
+    for k in range(nonbonded.getNumExceptions()):
+        i, j, product, sigma, epsilon = nonbonded.getExceptionParameters(k)
+        if i not in changed and j not in changed:
+            continue
+        product = product.value_in_unit(e2 * e2)
+        before = old[i] * old[j]
+        after = new[i] * new[j]
+        if abs(before) > 1e-12:
+            scale = product / before
+        elif product == 0.0 and epsilon.value_in_unit(unit.kilojoule_per_mole) == 0.0:
+            scale = 0.0  # full exclusion
+        else:
+            scale = 1 / 1.2  # a 1-4 pair whose original charge product was zero: AMBER electrostatic scaling
+            fallback += after != 0.0
+        nonbonded.setExceptionParameters(k, i, j, scale * after, sigma, epsilon)
+    inverse = {system_index: index for index, system_index in enumerate(mapping)}
+    excluded = qm | caps
+    particles = [i for i in range(n) if i not in excluded and new[i] != 0.0]
+    radii = None
+    if options["mm_charges"] == "gaussian":
+        radii = []
+        for i in particles:
+            element = atoms[inverse[i]].element if i in inverse else None
+            if element is None and system.isVirtualSite(i):
+                parent = system.getVirtualSite(i).getParticle(0)
+                element = atoms[inverse[parent]].element if parent in inverse else None
+            if element is None:
+                raise ValueError(f"MM charge particle {i} has no element for its Gaussian charge width")
+            radii.append(float(covalent_radii[element.atomic_number]))
+    callback.set_mm(particles, new[particles], radii)
+    return dict(
+        reference="Li and Chan, J. Chem. Theory Comput. 2025, doi:10.1021/acs.jctc.4c01698",
+        qm_mm_electrostatics="gpu4pyscf periodic QM/MM (Ewald)",
+        boundary_charge_scheme="M1 charge zeroed and shared equally among bonded MM atoms of the same residue",
+        boundary_charge_shifts=shifts,
+        mm_charge_count=len(particles),
+        mm_charge_model=options["mm_charges"],
+        mm_charge_width=("ASE covalent radius" if radii is not None else None),
+        exception_scale_fallbacks=int(fallback),
+        settings=callback.settings,
+    )
+
+
 class _CoimageSelected:
     """Cache real-ML/cap connectivity for the isolated model's image rule."""
 
@@ -266,7 +389,7 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
                         charge=0, spin=1, *, ml_long_range=False, force_group=0,
                         implementation="auto", coordinate_transform: Callable | None = None,
                         link_atom_distances=None, link_mode="fixed", method="qmmm",
-                        diagnostics=None) -> dict:
+                        diagnostics=None, embedding="mechanical") -> dict:
     """Construct mechanical ML/MM with shared upstream fixed/scaled link sites.
 
     ``method='oniom'`` retains every boundary-crossing MM bonded term and uses
@@ -294,6 +417,12 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
     from the pinned upstream radius table (ASE radii for ONIOM). Fixed ``link_atom_distances`` overrides
     are accepted only with ``link_mode='fixed'``. OpenMM propagates cap forces to
     both real parents for either virtual-site definition.
+
+    ``embedding='electrostatic'`` needs the gpu4pyscf DFT calculator and a periodic
+    box: the QM region feels every MM charge through gpu4pyscf's Ewald QM/MM, and the
+    MM NonbondedForce keeps only the QM-MM Lennard-Jones terms (see
+    ``_apply_electrostatic_embedding``).  The bonded terms follow ``method`` as for
+    mechanical embedding.
     """
     import openmm
     from ._vendor.openmmml.mechanicalembedding import MechanicalEmbedding
@@ -311,6 +440,16 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
         raise ValueError("link_atom_distances is a fixed-distance override and requires link_mode='fixed'")
     if not isinstance(ml_long_range, bool):
         raise ValueError("ml_long_range must be a boolean")
+    if embedding not in ("mechanical", "electrostatic"):
+        raise ValueError("embedding must be mechanical or electrostatic")
+    if embedding == "electrostatic":
+        if ml_long_range:
+            raise ValueError("electrostatic embedding computes QM-MM electrostatics in the QM model; "
+                             "ml_long_range must be false")
+        if not mm_system.usesPeriodicBoundaryConditions():
+            raise ValueError("electrostatic embedding needs a periodic MM System")
+        if not callable(getattr(calculator, "electrostatic", None)):
+            raise ValueError("electrostatic embedding needs the gpu4pyscf DFT calculator (engine.mlip: dft)")
     if not 0 <= force_group <= 31:
         raise ValueError("force_group must lie between 0 and 31")
     if topology.getNumAtoms() != mm_system.getNumParticles():
@@ -350,7 +489,10 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
                            real_ml_indices=np.asarray(physical, dtype=int),
                            link_ml_indices=np.asarray([ml for ml, _ in links], dtype=int),
                            link_mm_indices=np.asarray([mm for _, mm in links], dtype=int))
-    impl = _ASEPotential(calculator, charge, spin, periodic, ml_pbc, coordinate_transform, diagnostics)
+    if embedding == "electrostatic":
+        impl = _ElectrostaticPotential(calculator, charge, spin, periodic, False, coordinate_transform)
+    else:
+        impl = _ASEPotential(calculator, charge, spin, periodic, ml_pbc, coordinate_transform, diagnostics)
     args = dict(mlLongRange=ml_long_range)
     if link_atom_distances is not None:
         args["linkAtomDistances"] = list(link_atom_distances)
@@ -395,13 +537,17 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
             if a in mapped_ml and b in mapped_ml:
                 system.removeConstraint(index)
     link_metadata = _configure_link_mode(result, topology, links, link_mode, method=method)
+    electrostatic = None
+    if embedding == "electrostatic":
+        electrostatic = _apply_electrostatic_embedding(result, topology, selected, links, impl.callback,
+                                                       calculator.options)
     result["implementation"] = "openmmml-native" if use_native else "openmmml-backport"
     result["provenance"] = dict(
         upstream_reference_sha=UPSTREAM_SHA,
         source_sha256=_source_hashes(use_native),
         openmm_version=openmm.version.version,
         openmmml_version=_version("openmmml"),
-        embedding="mechanical", method=method, link_mode=link_mode,
+        embedding=embedding, method=method, link_mode=link_mode,
         mm_boundary_terms=("all crossing bonded terms retained" if method == "oniom"
                            else "upstream cap-based bonded-term removal"),
         cap_model=("fixed-distance LocalCoordinatesSite" if link_mode == "fixed"
@@ -411,7 +557,8 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
         scaled_radius_source=("ASE covalent_radii" if method == "oniom" else "OpenMM-ML covalent radii"),
         dispersion_correction="OpenMM convention with all System particles, including neutral link sites",
         ml_long_range=ml_long_range, ml_pbc=ml_pbc,
-        mm_ml_image_electrostatics="subtracted" if ml_pbc else "retained",
+        mm_ml_image_electrostatics=("QM model (gpu4pyscf Ewald)" if electrostatic else
+                                    "subtracted" if ml_pbc else "retained"),
         coordinate_transform=coordinate_transform is not None,
         image_convention=("whole-molecule coimage anchored on real ML atoms"
                           if isinstance(coordinate_transform, _CoimageOniom) else
@@ -423,6 +570,8 @@ def create_mixed_system(topology, mm_system, ml_atoms: Iterable[int], calculator
         forced_backport=implementation == "backport",
         ase_bridge="fescape per-instance ASE adapter",
     )
+    if electrostatic is not None:
+        result["provenance"]["electrostatic"] = electrostatic
     return result
 
 

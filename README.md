@@ -52,6 +52,7 @@ FEScape requires Python 3.12 or later. Use a separate environment for each ML ba
 - `environment.yml` — **MACE** (its required e3nn version).
 - `environment-uma.yml` — **UMA** (FAIR-Chem's supported NumPy/PyTorch versions; UMA weights need a HuggingFace token).
 - `environment-orb.yml` — **ORB** (its required nvalchemi-toolkit-ops version).
+- `environment-qm.yml` — **gpu4pyscf DFT** for QM-only and QM/MM dynamics (CUDA GPU only).
 
 MACE and UMA require different e3nn versions. Current UMA and ORB releases also require incompatible
 nvalchemi-toolkit-ops versions. These files install the current supported dependencies through pip;
@@ -70,6 +71,18 @@ Without a clone, install the CUDA OpenMM extra and then fescape from PyPI with t
 ```bash
 pip install "openmm[cuda13]>=8.6.1"
 pip install "fescape[md,mace]"
+```
+
+For gpu4pyscf DFT, use the `qm-cuda13` extra (`qm-cuda12` for a CUDA 12 stack), e.g.
+`pip install "fescape[md,qm-cuda13]"`.
+
+PyPI's OpenMM 8.6.1 wheels for Linux need glibc 2.34 or later (Ubuntu 22.04, RHEL 9 or newer). On an older
+system such as RHEL 8, install OpenMM from conda-forge first, then fescape with pip:
+
+```bash
+conda create -n fescape -c conda-forge python=3.12 "openmm>=8.6.1" cuda-version=12.9 pip
+conda activate fescape
+pip install "fescape[md,mace]"   # gpu4pyscf: "fescape[md,qm-cuda12]"
 ```
 
 The environment files select OpenMM's CUDA 13 plugin, matching the current PyTorch GPU stack.
@@ -163,7 +176,7 @@ Check convergence with the sampling support and block estimates in `sampling.md`
 | `md.*` | MM prep — `minimize` / `equilibrate` (NVT→NPT descending restraints) / `release` |
 | `md.freeze_ml_region` | freeze the reactive region (mass 0) through **all** of MM prep so only the solvent relaxes (default `true`); pure-MM prep would otherwise collapse a not-yet-formed bond to the MM equilibrium length. `false` uses a soft `md.ml_restraint_k` restraint instead |
 | `md.restraints` | optional distance restraints during MM prep — `[{atoms: [i,j], k, r0?}]`; `r0` defaults to each endpoint's own input distance |
-| `engine` | `mlip` (`mace`\|`uma`\|`orb`\|`mm`), `method` (`oniom`\|`qmmm`), `embedding` (`mechanical`), `ml_model`, `charge`/`spin` (ML-region total), `precision`, `mlip_compile`, `md_precision`, `platform`, `temperature_K` — see **Backends** below |
+| `engine` | `mlip` (`mace`\|`uma`\|`orb`\|`dft`\|`mm`), `method` (`oniom`\|`qmmm`), `embedding` (`auto`\|`mechanical`\|`electrostatic`), `ml_model`, `charge`/`spin` (ML-region total), `precision`, `mlip_compile`, `mace_cueq`, `uma_nitro`, `md_precision`, `platform`, `temperature_K`, `dft` (gpu4pyscf settings) — see **Backends** and **QM with gpu4pyscf** below |
 | `engine.constraints` / `engine.rigid_water` | ML/MM production defaults to `constraints: None` and `rigid_water: auto` (= `false` for ML/MM and ML); all water is flexible at the default 0.5 fs timestep. `auto` keeps rigid water in pure MM. Explicit values are honored, recorded in `engine.json`, and warn in ML/MM. MM endpoint prep (`md.*`) uses SHAKE and rigid water at 2 fs by default. String/umbrella results sampled under the former rigid-water default must be rerun before shooting with the new default |
 | `swarm.initialize_method` | seed preparation; default `steered_md`, while `minimize` is an explicit alternative |
 | `swarm.equil_steps` / `n_swarm` | restrained equilibration per starting configuration and trajectories per image; each trajectory equilibrates its own configuration before release, totaling `(n_swarm + 1) * equil_steps` restrained steps per image per iteration |
@@ -194,18 +207,20 @@ to the ML region's total charge and multiplicity (the model reads them each step
 
 The default `method: oniom, embedding: mechanical` is evaluated through symbolic MM cancellation, avoiding
 the large intermediate `MM(real) − MM(model)` forces of literal subtractive ONIOM. `method: qmmm` exposes the
-upstream link-H mechanical embedding. Both support fixed/scaled links; mechanical embedding is the only supported embedding mode.
+upstream link-H mechanical embedding. Both support fixed/scaled links. MLIPs use mechanical embedding;
+`mlip: dft` adds electrostatic embedding (see **QM with gpu4pyscf**).
 
 | `mlip` | library | default `ml_model` (selectable) | default `precision` |
 |---|---|---|---|
 | `mace` | mace-torch | `MACE-OMOL-0` (also `off:small…`, `mp:medium`, a local `.model`) | `fp32` |
 | `uma` (default) | fairchem-core | `uma-s-1p2` (also `uma-s-1p1`, `uma-m-1p1`) — needs a HuggingFace token | `fp32` |
 | `orb` | orb-models | `orb_v3_conservative_omol` (conservative models only) | `fp32` |
+| `dft` | gpu4pyscf | `wb97m-v/def2-svp` (any `functional/basis`) | `fp64` |
 | `mm` | — (pure MM) | — | — |
 
 When `engine.mlip` is omitted, fescape uses `uma` (`uma-s-1p2`).
 
-- **`precision`** (MLIP model precision): `auto` \| `fp32` \| `fp64`. **`auto` = `fp32` for every backend.**
+- **`precision`** (MLIP model precision): `auto` \| `fp32` \| `fp64`. **`auto` = `fp32` for every MLIP** (`dft` runs in `fp64`).
   The MLIP forward pass dominates the per-step cost (the PythonForce bridge and the MM box take about 5–9 %
   of a step). **fp32 runs the forward pass about 1.6× (MACE-OMOL) to 2.3× (ORB) faster** than fp64, with
   force errors of 0.002 % (MACE) and 0.045 % (ORB) of the maximum force. fescape computes no
@@ -215,9 +230,66 @@ When `engine.mlip` is omitted, fescape uses `uma` (`uma-s-1p2`).
 - **`md_precision`** (OpenMM *platform* precision, separate from the model precision): `auto` \| `double` \|
   `mixed` \| `single`. `auto` = `double` for an ML/MM run (mixed and single precision produce NaN in ML/MM
   MD) and `mixed` for a pure `mm` run.
+- **MLIP kernels** (same model precision): `mace_cueq: auto` runs MACE with NVIDIA cuEquivariance kernels on
+  CUDA when `cuequivariance-torch` and its CUDA ops are installed (the `mace` extra installs them); `true`
+  requires them and `false` turns them off. UMA runs with merged mixture-of-linear-experts weights and without
+  activation checkpointing. `uma_nitro: true` turns on FAIR-Chem's Nitro kernels for `ml_model: uma-s-1p2p1`;
+  they use TF32 matrix multiplication, so `uma_nitro` is off by default. For a 151-atom ML region in water
+  on an RTX A4000, an fp32 ML/MM step takes 69 ms instead of 177 ms with MACE-OMOL and 54 ms instead of 122 ms
+  with UMA, compared with fescape 0.1.0, and the ML forces agree within 6×10⁻⁶ eV/Å. Nitro shortens the UMA
+  step from 54 to 36 ms, with force deviations up to 6×10⁻⁴ eV/Å.
 - **`mlip: mm`** runs the whole box at the AMBER (MM) level — no ML region, no ML env needed — for a system
   too large for an ML region or a purely conformational free energy along the CVs. The MM topology is fixed,
   so an `mm` run **cannot make or break a bond**.
+
+### QM with gpu4pyscf
+
+`engine.mlip: dft` replaces the MLIP with gpu4pyscf density functional theory on a CUDA GPU.
+`engine.mode: ml` runs QM-only dynamics and `mode: mlmm` runs QM/MM; `ml_region`, `charge`, `spin`
+and the link-H boundary work as for an MLIP. `engine.ml_model` gives the level of theory as
+`functional/basis` (default `wb97m-v/def2-svp`), and a multiplicity above 1 uses unrestricted Kohn–Sham.
+
+QM/MM defaults to **electrostatic embedding** (`embedding: auto`): the QM density and nuclei interact
+with every MM charge of the periodic box through gpu4pyscf's Ewald QM/MM
+([Li and Chan, *J. Chem. Theory Comput.* 2025](https://doi.org/10.1021/acs.jctc.4c01698)).
+The MM NonbondedForce keeps the QM–MM Lennard-Jones terms and all MM–MM terms. QM atoms carry no MM
+charge, and each MM atom bonded to the QM region passes its charge in equal shares to its bonded MM
+neighbours in the same residue. `embedding: mechanical` leaves the MM charges out of the QM calculation,
+as for an MLIP.
+Bonded terms follow `method` (`oniom` or `qmmm`) in both embeddings.
+
+Without a box, QM-only dynamics treats an isolated molecule or cluster. An implicit solvent can surround
+it: `dft: {solvent: water}` uses SMD, and `solvent_model: pcm` uses C-PCM with the solvent's dielectric
+constant. QM/MM, whose solvent is explicit MM water, and periodic runs reject `solvent`.
+
+With a box, QM-only dynamics runs periodic DFT at the Γ point, and `ml_model` must be given explicitly.
+gpu4pyscf 1.9.3 has no periodic gradient for VV10 nonlocal correlation (as in ωB97M-V) or for a
+dispersion correction (`-d3bj`, `-d4`), so fescape stops when `ml_model` is omitted or contains either.
+HF and GGA, meta-GGA and hybrid functionals work. Use a GTH basis with its pseudopotential, such as
+`ml_model: pbe/gth-dzvp` with `dft: {pseudo: gth-pbe}`: an all-electron basis such as def2-SVP ran out
+of GPU memory (16 GB) even for a water dimer. With the default `density_fit: auto`, a functional without
+exact exchange uses multigrid integration, and HF and hybrids use density fitting. For 11 water molecules
+in a 7.5 Å box on an RTX 5080, one energy and force evaluation took 2.4 s with PBE and 240 s with PBE0.
+
+```yaml
+engine:
+  mode: mlmm
+  mlip: dft
+  ml_model: wb97m-v/def2-svp
+  charge: 0
+  spin: 1
+  dft:                       # optional; defaults shown
+    density_fit: auto        # on; for a periodic cell, see above
+    conv_tol: 1.0e-10        # Hartree
+    conv_tol_grad: 1.0e-6
+    dm_extrapolation: aspc   # initial density from the previous four steps | previous | none
+    mm_charges: gaussian     # Gaussian MM charges with covalent-radius widths | point
+    rcut_hcore_ang: auto     # exact MM potential radius; auto = QM radius + 10 Å (≥ 12 Å)
+```
+
+The SCF and Ewald defaults follow Li and Chan (2025). Each periodic image of the QM region must lie
+farther than `rcut_hcore_ang` from the QM centre; fescape stops with a message otherwise. The run also
+stops when the SCF converges from neither the extrapolated nor a fresh initial density.
 
 ### ML region
 
@@ -274,13 +346,13 @@ decorrelated samples, either direction of a neighboring overlap pair is below th
 the populated PMF contains an internal hole, or a declared reaction segment still peaks at its endpoint.
 Extend or refine the failing windows or path and collect again; do not relax these checks to obtain a barrier.
 
-## Physical modes
+## Modeling modes
 
 | `engine.mode` | Hamiltonian | Input |
 |---|---|---|
 | `mm` | AMBER force field with PME | Parameter topology and periodic coordinates |
 | `ml` | ML calculator for every physical atom, with the current periodic cell | PDB/mmCIF or topology plus coordinates; explicit total charge |
-| `mlmm` | Mechanical embedding of a fixed ML subset in AMBER/PME | Parameter topology, coordinates and `ml_region` |
+| `mlmm` | Mechanical embedding of a fixed ML subset in AMBER/PME (electrostatic embedding for `mlip: dft`) | Parameter topology, coordinates and `ml_region` |
 
 `mode: auto` selects MM for `mlip: mm`, otherwise ML/MM. Pure ML adds no MM nonbonded terms,
 MM constraints or MM virtual sites. An input containing extra-point particles must be converted to

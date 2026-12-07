@@ -1,0 +1,10 @@
+# gpu4pyscf DFT environment for QM-only and QM/MM dynamics (CUDA GPU only).
+# conda env create -f environment-qm.yml && conda activate fescape-qm
+name: fescape-qm
+channels: [conda-forge]
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - openmm[cuda13]>=8.6.1
+      - -e .[md,qm-cuda13]

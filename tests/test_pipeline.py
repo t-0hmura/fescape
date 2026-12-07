@@ -356,6 +356,17 @@ def test_mechanical_embedding_compatibility_key_does_not_invalidate_preparation(
         _expected_fp(with_defaults, tmp_path, "umbrella", {})
 
 
+def test_electrostatic_embedding_and_dft_options_enter_the_fingerprint(tmp_path):
+    base = {**_CFG, "engine": {"mlip": "dft", "method": "oniom", "embedding": "electrostatic"}}
+    mechanical = {**base, "engine": {**base["engine"], "embedding": "mechanical"}}
+    tighter = {**base, "engine": {**base["engine"], "dft": {"conv_tol": 1e-11}}}
+    defaults = {**base, "engine": {**base["engine"], "dft": {"conv_tol": 1e-10}}}
+    fp = {name: _expected_fp(cfg, tmp_path, "umbrella", {})
+          for name, cfg in (("base", base), ("mechanical", mechanical), ("tighter", tighter), ("defaults", defaults))}
+    assert fp["base"] != fp["mechanical"] and fp["base"] != fp["tighter"]
+    assert fp["base"] == fp["defaults"]
+
+
 def test_config_change_reruns_only_affected_stage(stubbed):
     calls, wd = stubbed
     run_pipeline(_CFG, wd, logger=lambda *a: None)

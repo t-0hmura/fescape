@@ -89,11 +89,22 @@ def _hash(obj) -> str:
 def _engine_fingerprint(engine: dict) -> dict:
     """Return only engine settings that affect the selected Hamiltonian.
 
-    ``embedding`` has one supported value (mechanical), so omit the compatibility setting from the
-    Hamiltonian fingerprint. This also preserves preparation generated before the key was surfaced.
+    Mechanical embedding is omitted, which preserves preparation generated before the key was surfaced;
+    electrostatic embedding and the resolved gpu4pyscf options enter the fingerprint.
     """
     out = dict(engine)
-    out.pop("embedding", None)
+    if out.get("embedding", "mechanical") in ("mechanical", "auto"):
+        from .backends import resolve_embedding
+        if resolve_embedding(out) == "mechanical":
+            out.pop("embedding", None)
+    # Kernel and memory options of the same model: omit their defaults to keep earlier fingerprints.
+    if out.get("mace_cueq", "auto") == "auto":
+        out.pop("mace_cueq", None)
+    if out.get("uma_nitro", False) is False:
+        out.pop("uma_nitro", None)
+    if str(out.get("mlip", "")).lower() == "dft":
+        from .qm import resolve_dft_options
+        out["dft"] = resolve_dft_options(out.get("dft"))
     return out
 
 
