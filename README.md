@@ -2,7 +2,7 @@
 
 English | [日本語](https://github.com/t-0hmura/fescape/blob/master/README.ja.md)
 
-Molecular dynamics and reaction free-energy sampling with MM-only, ML-only, ML/MM Hamiltonians.
+Molecular dynamics and reaction free-energy sampling with MM-only, ML-only, ML/MM, QM-only, QM/MM Hamiltonians.
 
 `string` optimizes a path with swarms of trajectories; `umbrella` samples a fixed path. Both use
 umbrella sampling and MBAR to produce a PMF and candidate barrier structures. `ts` measures
@@ -41,7 +41,7 @@ A typical route from a raw PDB is:
    reacted coordinates) as `product.rst7` — e.g. remap the product structure onto the solvated box,
    keeping the water/ions and swapping only the solute coordinates. **R and P must share `complex.parm7`.**
 3. **Pick the reaction coordinate**: the CV atom pairs whose distance changes most between R and P (a
-   forming bond shrinks, a breaking bond grows) and the ML region (the reactive atoms treated by the MLIP).
+   forming bond shrinks, a breaking bond grows) and the ML region (the reactive atoms treated by the MLIP or DFT).
 
 Then hand `complex.parm7`, `reactant.rst7`, `product.rst7` to fescape.
 
@@ -170,7 +170,7 @@ Check convergence with the sampling support and block estimates in `sampling.md`
 | key | meaning |
 |---|---|
 | `topology` / `reactant` / `product` | MD-ready `parm7` + the two endpoint `rst7` (same topology) |
-| `ml_region` | the reactive region (treated by the MLIP); omit for a pure-`mm` run. A list of 0-based indices, or a selector: `{amber_mask}` / `{residues}` / `{ligand: true}` (the substrate) / `{resname: [...]}` / `{within: X, of: <selector>}` (pocket) / `{model_pdb: ml.pdb}`. Add `exclude_backbone: true` to keep only side chains — see **ML region** below |
+| `ml_region` | the reactive region (treated by the MLIP or DFT); omit for a pure-`mm` run. A list of 0-based indices, or a selector: `{amber_mask}` / `{residues}` / `{ligand: true}` (the substrate) / `{resname: [...]}` / `{within: X, of: <selector>}` (pocket) / `{model_pdb: ml.pdb}`. Add `exclude_backbone: true` to keep only side chains — see **ML region** below |
 | `cvs` | collective variables (`distance` / `distance_difference` / `torsion`) |
 | `restraint_force_k` | string/swarm and finite-temperature seed-preparation restraint (kcal/mol per CV-unit²) |
 | `md.*` | MM prep — `minimize` / `equilibrate` (NVT→NPT descending restraints) / `release` |
@@ -293,7 +293,7 @@ stops when the SCF converges from neither the extrapolated nor a fresh initial d
 
 ### ML region
 
-`ml_region` is the set of atoms the MLIP treats. Give it explicit 0-based indices, or let fescape resolve a
+`ml_region` is the set of atoms the MLIP or DFT treats. Give it explicit 0-based indices, or let fescape resolve a
 selector against the topology and endpoint geometries (their fixed sorted union):
 
 | `ml_region` | selects |
@@ -351,8 +351,8 @@ Extend or refine the failing windows or path and collect again; do not relax the
 | `engine.mode` | Hamiltonian | Input |
 |---|---|---|
 | `mm` | AMBER force field with PME | Parameter topology and periodic coordinates |
-| `ml` | ML calculator for every physical atom, with the current periodic cell | PDB/mmCIF or topology plus coordinates; explicit total charge |
-| `mlmm` | Mechanical embedding of a fixed ML subset in AMBER/PME (electrostatic embedding for `mlip: dft`) | Parameter topology, coordinates and `ml_region` |
+| `ml` | ML calculator for every physical atom, with the current periodic cell; QM-only for `mlip: dft` | PDB/mmCIF or topology plus coordinates; explicit total charge |
+| `mlmm` | Mechanical embedding of a fixed ML subset in AMBER/PME; QM/MM with electrostatic embedding for `mlip: dft` | Parameter topology, coordinates and `ml_region` |
 
 `mode: auto` selects MM for `mlip: mm`, otherwise ML/MM. Pure ML adds no MM nonbonded terms,
 MM constraints or MM virtual sites. An input containing extra-point particles must be converted to

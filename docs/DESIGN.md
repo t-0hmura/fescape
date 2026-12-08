@@ -2,8 +2,8 @@
 
 ## Execution and data ownership
 
-The OpenMM engine owns dynamics, while ASE calculators provide ML energies and forces.
-MM, ML and ML/MM share the same engine/CV/state interface. `string`, `umbrella`, `ts`
+The OpenMM engine owns dynamics, while ASE calculators provide ML or QM (gpu4pyscf DFT) energies and
+forces. MM, ML, ML/MM, QM and QM/MM share the same engine/CV/state interface. `string`, `umbrella`, `ts`
 and unbiased `md` use that interface; algorithms import heavy dependencies lazily.
 
 A run specifies atom identities, an initial cell and coordinates, electronic state,
@@ -70,6 +70,26 @@ Charge and spin multiplicity describe the capped ML subsystem (the whole physica
 pure ML). Electron-count parity is checked. Normal MM bonded terms retain whole-molecule
 semantics; spatial CV forces use PBC. Each shot/window retains its own cell and original atom
 order, with caps reconstructed internally.
+
+### QM with gpu4pyscf
+
+`engine.mlip: dft` supplies a gpu4pyscf calculator to the same paths: `mode: ml` is QM-only and
+`mode: mlmm` is QM/MM with the same `ml_region`, link sites and `method`. Mechanical embedding passes
+the capped QM model to gpu4pyscf as it would to an MLIP. Electrostatic embedding (the `auto` default
+for `dft`) replaces the ASE bridge with a PythonForce over the full state. QM charges in the MM
+NonbondedForce are set to zero while Lennard-Jones terms remain, and each MM atom bonded to the QM
+region passes its charge in equal shares to its MM neighbours in the same residue. Exception charge
+products are recomputed from the new charges; a 1-4 pair whose original product was zero uses the
+AMBER 1/1.2 scaling. Bonded terms follow `method` as in mechanical embedding. Each evaluation passes
+the minimum-image MM positions around the QM centre and their charges to gpu4pyscf's Ewald QM/MM,
+which returns forces on QM and MM atoms. The exact-potential radius `rcut_hcore_ang` is fixed at the
+first evaluation, and a periodic QM image inside it stops the run.
+
+Each SCF starts from an always stable predictor-corrector extrapolation of the previous four
+converged densities and restarts from a fresh guess when that does not converge. Periodic QM-only
+runs use Γ-point gpu4pyscf.pbc; `density_fit: auto` selects density fitting for HF and hybrids and
+FFTDF with multigrid integration otherwise. VV10 and dispersion corrections have no periodic gradient
+in gpu4pyscf and are rejected. Implicit solvent (SMD, C-PCM) applies only to non-periodic QM-only runs.
 
 ## Spatial periodicity
 

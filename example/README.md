@@ -25,7 +25,8 @@ Notes:
   accordingly; the electron-count parity is checked at load.
 - **Backends**: `mace` (MACE-OMOL, env `environment.yml`), `uma` (default; uma-s-1p2, env `environment-uma.yml`),
   `orb` (orb_v3_conservative_omol, env `environment-orb.yml`). All are OMol25-domain, so charged active sites are in
-  domain — set the real `charge`.
+  domain — set the real `charge`. `dft` (gpu4pyscf, env `environment-qm.yml`) runs the same region as QM/MM; see
+  the repo README's *QM with gpu4pyscf* section.
 - **Input must be MD-ready**: a box straight from `tleap` (never run through MD) can produce NaN during equilibration;
   pre-equilibrate it once (minimize → temperature ramp → NPT) first.
 - **Verify the resolved ML region** before a production run — especially that a `{within}` pocket cut lands

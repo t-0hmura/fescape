@@ -2,7 +2,7 @@
 
 [English](README.md) | 日本語
 
-MM のみ・ML のみ・ML/MM の Hamiltonian による分子動力学（MD）と、反応の自由エネルギーのサンプリングを行います。
+MM のみ・ML のみ・ML/MM・QM のみ・QM/MM の Hamiltonian による分子動力学（MD）と、反応の自由エネルギーのサンプリングを行います。
 
 `string` は軌跡の swarm で経路を最適化し、`umbrella` は固定した経路に沿ってサンプリングします。どちらも
 umbrella sampling と MBAR で PMF と障壁の候補構造を求めます。`ts` は、バイアスのない軌跡から committor を
@@ -38,7 +38,7 @@ fescape は **MD をすぐ実行できる**系から始め、箱の作成や力�
 2. **生成物の端点を*同じ* topology で作ります**。生成物の構造（同じ原子、反応後の座標）を `product.rst7` として作ります。
    たとえば、生成物の構造を溶媒和した箱に写し、水とイオンはそのままにして溶質の座標だけを入れ替えます。**R と P は同じ `complex.parm7` を共有する必要があります。**
 3. **反応座標を選びます**。R と P の間で距離が最も大きく変わる原子の組（形成される結合の距離は縮み、切れる結合の距離は伸びる）を CV にし、
-   ML 領域（MLIP で扱う、反応する原子）を決めます。
+   ML 領域（MLIP か DFT で扱う、反応する原子）を決めます。
 
 最後に、`complex.parm7`・`reactant.rst7`・`product.rst7` を fescape に渡します。
 
@@ -167,7 +167,7 @@ string の初期構造の準備で `16 × (2000 + 2000) = 64,000` step（0.032 n
 | キー | 意味 |
 |---|---|
 | `topology` / `reactant` / `product` | MD をすぐ実行できる `parm7` と、2 つの端点の `rst7`（同じ topology） |
-| `ml_region` | 反応する領域（MLIP で扱う）。MM のみの `mm` の計算では省きます。0 から始まる原子番号のリストか、selector（`{amber_mask}` / `{residues}` / `{ligand: true}`（基質） / `{resname: [...]}` / `{within: X, of: <selector>}`（ポケット） / `{model_pdb: ml.pdb}`）で指定します。`exclude_backbone: true` を加えると側鎖だけを残します。下の **ML 領域** を参照してください |
+| `ml_region` | 反応する領域（MLIP か DFT で扱う）。MM のみの `mm` の計算では省きます。0 から始まる原子番号のリストか、selector（`{amber_mask}` / `{residues}` / `{ligand: true}`（基質） / `{resname: [...]}` / `{within: X, of: <selector>}`（ポケット） / `{model_pdb: ml.pdb}`）で指定します。`exclude_backbone: true` を加えると側鎖だけを残します。下の **ML 領域** を参照してください |
 | `cvs` | 集団変数（`distance` / `distance_difference` / `torsion`） |
 | `restraint_force_k` | string/swarm と、有限温度での初期構造の準備に使う拘束（単位は CV の単位の 2 乗あたりの kcal/mol） |
 | `md.*` | MM による準備：`minimize` / `equilibrate`（NVT→NPT、拘束を段階的に弱める） / `release` |
@@ -283,7 +283,7 @@ SCF と Ewald 和の既定は Li and Chan（2025）に合わせています。QM
 
 ### ML 領域
 
-`ml_region` は MLIP で扱う原子の集合です。0 から始まる番号を明示するか、selector を与えて、fescape に topology と
+`ml_region` は MLIP か DFT で扱う原子の集合です。0 から始まる番号を明示するか、selector を与えて、fescape に topology と
 端点の構造から原子を決めさせます（各端点の結果の和集合を並べ替えて固定します）。
 
 | `ml_region` | 選ばれる原子 |
@@ -341,8 +341,8 @@ MBAR の最終処理は、確認に通らないと結果を書きません。相
 | `engine.mode` | Hamiltonian | 入力 |
 |---|---|---|
 | `mm` | PME を用いた AMBER の力場 | パラメータの topology と、周期箱の情報を含む座標 |
-| `ml` | すべての実在する原子を扱う ML の calculator（現在の周期セルを渡す） | PDB/mmCIF、または topology と座標。全電荷を明示 |
-| `mlmm` | 選んだ原子が変わらない ML の部分集合を AMBER/PME に埋め込む mechanical embedding（`mlip: dft` では electrostatic embedding） | パラメータの topology、座標、`ml_region` |
+| `ml` | すべての実在する原子を扱う ML の calculator（現在の周期セルを渡す）。`mlip: dft` では QM のみ | PDB/mmCIF、または topology と座標。全電荷を明示 |
+| `mlmm` | 選んだ原子が変わらない ML の部分集合を AMBER/PME に埋め込む mechanical embedding。`mlip: dft` では electrostatic embedding の QM/MM | パラメータの topology、座標、`ml_region` |
 
 `mode: auto` は、`mlip: mm` では MM を、それ以外では ML/MM を選びます。ML のみの計算では、MM の非結合項、
 MM の拘束、MM の仮想サイトを加えません。extra point の粒子を含む入力は、ML のみを選ぶ前に、その粒子を実在する原子に

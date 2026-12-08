@@ -45,7 +45,7 @@ def _import_openmm():
 
 
 class OpenMMEngine(MDEngine):
-    """MM, ML, or ML/MM dynamics with cell-aware CVs and original-atom state I/O."""
+    """MM, ML, ML/MM, QM or QM/MM dynamics with cell-aware CVs and original-atom state I/O."""
 
     def __init__(self, cvset: CVSet, prmtop: str, ml_atoms: Sequence[int],
                  coords: Optional[str] = None, engine_kw: Optional[dict] = None):

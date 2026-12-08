@@ -1,6 +1,6 @@
 """Lazy ASE energy/force calculator factories for MACE, UMA, conservative ORB and gpu4pyscf DFT.
 
-The MD engine selects the physical MM, ML or ML/MM Hamiltonian independently.
+The MD engine selects the physical MM, ML, ML/MM, QM or QM/MM Hamiltonian independently.
 Charge and spin multiplicity are supplied through ASE atoms.info by the force
 adapter. Model precision and OpenMM integration precision are separate settings.
 """

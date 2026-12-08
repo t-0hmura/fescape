@@ -69,7 +69,7 @@ fes:    {window_force: 60, window_steps: 200000, n_bins_s: 50, sample_stride: 10
 def main() -> None:
     """FEScape — molecular dynamics and reaction free-energy sampling.
 
-    MM, ML or ML/MM dynamics and reaction free energies from prepared structures.
+    MM, ML, ML/MM, QM-only or QM/MM dynamics and reaction free energies from prepared structures.
     """
 
 
@@ -99,7 +99,7 @@ def _user_errors(command):
 @click.option("--minimize", is_flag=True, help="minimize with the selected Hamiltonian before MD")
 @_user_errors
 def md(config, workdir, steps, record_stride, seed, minimize):
-    """Unbiased MM, ML, or ML/MM dynamics; product and CVs are optional."""
+    """Unbiased MM, ML, ML/MM, QM-only or QM/MM dynamics; product and CVs are optional."""
     from .config import load_config
     from .md import run_md
     cfg = load_config(config, require_product=False)
