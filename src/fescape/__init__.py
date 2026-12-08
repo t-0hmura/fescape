@@ -5,7 +5,7 @@ FES via its built-in SMwST/FES engine. Stage-orchestration design adapted from m
 """
 from __future__ import annotations
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 from .config import load_config
 from .pipeline import run_pipeline, status, STAGES
